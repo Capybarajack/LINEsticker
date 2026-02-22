@@ -1,5 +1,6 @@
-from fastapi import FastAPI, UploadFile, File
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi.responses import Response
+from rembg import remove
 
 app = FastAPI(title="rembg-service", version="0.1.0")
 
@@ -16,14 +17,13 @@ def ready():
 
 @app.post("/remove-bg")
 async def remove_bg(file: UploadFile = File(...)):
-    # Phase 0 placeholder: wire-compatible endpoint.
-    # Real rembg-replicate integration lands in Phase 1.
-    return JSONResponse(
-        {
-            "status": "not-implemented",
-            "message": "Phase 0 placeholder endpoint",
-            "filename": file.filename,
-            "contentType": file.content_type,
-        },
-        status_code=501,
-    )
+    input_bytes = await file.read()
+    if not input_bytes:
+        raise HTTPException(status_code=400, detail="empty file")
+
+    try:
+        output_bytes = remove(input_bytes)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"remove-bg failed: {exc}") from exc
+
+    return Response(content=output_bytes, media_type="image/png")

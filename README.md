@@ -1,42 +1,78 @@
-# LINE Sticker Generator (Phase 0 Scaffold)
+# LINE Sticker Generator (Phase 1)
 
-Monorepo scaffold for:
-- Vue + Capacitor frontend (`apps/mobile-web`)
-- Node API (`services/api`)
-- Node worker (`services/worker`)
-- Python rembg microservice (`services/rembg-service`)
+Monorepo services:
+- Frontend shell: `apps/mobile-web`
+- API: `services/api` (in-memory packs/uploads + BullMQ enqueue + SSE)
+- Worker: `services/worker` (rembg + resize to LINE dimensions)
+- Background removal service: `services/rembg-service` (real `rembg.remove()`)
 
-## Project Structure
+Phase 1 intentionally keeps **no-login** and **no-database** mode. API state is in memory and files are stored locally under `data/`.
 
-- `apps/mobile-web` — Vue app shell
-- `services/api` — Fastify API with `/health` + `/ready`
-- `services/worker` — BullMQ worker bootstrap
-- `services/rembg-service` — FastAPI rembg-compatible service placeholder
-- `docker-compose.dev.yml` — local infra (redis/postgres/minio/rembg)
+## Run (Dev)
 
-## Quickstart
+1. Create env file:
+   - `cp .env.example .env` (or copy manually on Windows)
+2. Start everything with Docker Compose:
+   - `docker compose -f docker-compose.dev.yml up --build`
 
-1. Copy env file:
-   - `cp .env.example .env` (or duplicate manually on Windows)
-2. Start infrastructure + rembg service:
-   - `docker compose -f docker-compose.dev.yml up -d --build`
-3. Install npm workspaces dependencies:
-   - `npm install`
-4. Start API:
-   - `npm run dev:api`
-5. Start worker:
-   - `npm run dev:worker`
-6. Start web app:
-   - `npm run dev:web`
+Compose starts:
+- `redis` (BullMQ broker)
+- `rembg-service` (`http://localhost:8008`)
+- `api` (`http://localhost:8787`)
+- `worker` (background processor)
 
-## Health Endpoints
+## Health
 
-- API health: `GET http://localhost:8787/health`
+- API: `GET http://localhost:8787/health`
 - API ready: `GET http://localhost:8787/ready`
-- rembg health: `GET http://localhost:8008/health`
+- rembg: `GET http://localhost:8008/health`
 - rembg ready: `GET http://localhost:8008/ready`
+
+## API Examples
+
+1. Upload a reference image:
+```bash
+curl -X POST "http://localhost:8787/api/v1/uploads/reference" \
+  -F "file=@./example.png"
+```
+Response:
+```json
+{
+  "assetId": "uuid",
+  "path": "/data/uploads/uuid.png",
+  "url": "http://localhost:8787/data/uploads/uuid.png"
+}
+```
+
+2. Create a pack config:
+```bash
+curl -X POST "http://localhost:8787/api/v1/packs" \
+  -H "content-type: application/json" \
+  -d "{\"name\":\"demo-pack\",\"items\":[{\"seq\":1,\"assetId\":\"<assetId>\"}]}"
+```
+
+3. Enqueue generation:
+```bash
+curl -X POST "http://localhost:8787/api/v1/packs/<packId>/generate"
+```
+Response returns `jobId` for SSE subscription.
+
+4. Stream job events (SSE):
+```bash
+curl -N "http://localhost:8787/api/v1/jobs/<jobId>/events"
+```
+
+5. Poll pack progress / stickers (fallback to SSE):
+```bash
+curl "http://localhost:8787/api/v1/packs/<packId>"
+curl "http://localhost:8787/api/v1/packs/<packId>/stickers"
+```
+
+Generated sticker outputs are written to:
+- `data/outputs/<packId>/<seq>.png`
 
 ## Notes
 
-- This is Phase 0 only. Real image generation, background removal, resize/crop pipeline, and ZIP export are implemented in later phases.
-- Database schema/auth hooks are intentionally deferred but architecture is prepared.
+- API stores pack/upload/job metadata in memory (lost on API restart).
+- Worker reports per-item status via internal callback endpoint using `INTERNAL_TOKEN`.
+- Output assets are exposed by API static route under `/data/*`.

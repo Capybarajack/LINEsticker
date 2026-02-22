@@ -14,3 +14,5 @@ __pycache__/
 # Docker volumes (optional)
 minio-data/
 postgres-data/
+data/uploads/
+data/outputs/
