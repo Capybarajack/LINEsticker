@@ -1,11 +1,14 @@
 import { Worker } from 'bullmq';
 import type { Job } from 'bullmq';
+import { createWriteStream } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 
 type CallbackStatus = 'processing' | 'done' | 'failed';
+type ExportCallbackStatus = 'ready' | 'failed';
+type QueueJobName = 'generate-pack' | 'export-zip';
 
 interface GeneratePackItem {
   seq: number;
@@ -17,6 +20,23 @@ interface GeneratePackJobData {
   packId: string;
   items: GeneratePackItem[];
 }
+
+interface ExportZipJobData {
+  packId: string;
+  exportId: string;
+  createdAt: string;
+  totals: {
+    done: number;
+    failed: number;
+    total: number;
+  };
+  items: Array<{
+    seq: number;
+    outputPath: string;
+  }>;
+}
+
+type QueueJobData = GeneratePackJobData | ExportZipJobData;
 
 const redisUrl = process.env.REDIS_URL ?? 'redis://localhost:6379';
 const rembgServiceUrl = process.env.REMBG_SERVICE_URL ?? 'http://localhost:8008';
@@ -30,6 +50,7 @@ const dataRoot = process.env.DATA_DIR
   ? path.resolve(process.env.DATA_DIR)
   : path.resolve(moduleDir, '../../../data');
 const outputsRoot = path.join(dataRoot, 'outputs');
+const exportsRoot = path.join(dataRoot, 'exports');
 
 const workerConnection = { url: redisUrl, maxRetriesPerRequest: null };
 
@@ -45,6 +66,22 @@ const readInternalToken = (): string => {
     throw new Error('INTERNAL_TOKEN is required');
   }
   return internalToken;
+};
+
+const toFsPathFromPublicDataPath = (publicPath: string): string => {
+  if (!publicPath.startsWith('/data/')) {
+    throw new Error(`invalid public data path: ${publicPath}`);
+  }
+  const relativePath = publicPath.slice('/data/'.length);
+  if (!relativePath || relativePath.includes('..')) {
+    throw new Error(`invalid public data path: ${publicPath}`);
+  }
+  const resolvedPath = path.resolve(dataRoot, relativePath);
+  const resolvedRoot = path.resolve(dataRoot);
+  if (resolvedPath !== resolvedRoot && !resolvedPath.startsWith(`${resolvedRoot}${path.sep}`)) {
+    throw new Error(`invalid public data path: ${publicPath}`);
+  }
+  return resolvedPath;
 };
 
 const postItemStatus = async (params: {
@@ -74,6 +111,30 @@ const postItemStatus = async (params: {
 
   if (!response.ok) {
     throw new Error(`status callback failed (${response.status})`);
+  }
+};
+
+const postExportStatus = async (params: {
+  exportId: string;
+  status: ExportCallbackStatus;
+  outputPath?: string;
+  error?: string;
+}): Promise<void> => {
+  const response = await fetch(`${apiBaseUrl}/api/v1/internal/exports/${params.exportId}/status`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-internal-token': readInternalToken(),
+    },
+    body: JSON.stringify({
+      status: params.status,
+      outputPath: params.outputPath,
+      error: params.error,
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error(`export status callback failed (${response.status})`);
   }
 };
 
@@ -107,6 +168,82 @@ const renderSticker = async (inputPng: Buffer): Promise<Buffer> => {
     })
     .png()
     .toBuffer();
+};
+
+interface ArchiverLike {
+  file(source: string, data: { name: string }): ArchiverLike;
+  append(source: string | Buffer, data: { name: string }): ArchiverLike;
+  pipe(destination: NodeJS.WritableStream): NodeJS.WritableStream;
+  finalize(): Promise<void> | void;
+  on(event: 'error', listener: (error: Error) => void): ArchiverLike;
+}
+
+type ArchiverFactory = (
+  format: 'zip',
+  options?: {
+    zlib?: {
+      level?: number;
+    };
+  },
+) => ArchiverLike;
+
+const loadArchiver = async (): Promise<ArchiverFactory> => {
+  const moduleName = 'archiver';
+  const loaded = (await import(moduleName)) as { default?: unknown };
+  const archiverFn = loaded.default;
+  if (typeof archiverFn !== 'function') {
+    throw new Error('archiver module is unavailable or invalid');
+  }
+  return archiverFn as ArchiverFactory;
+};
+
+const buildZipArchive = async (params: {
+  outputFsPath: string;
+  stickers: Array<{ seq: number; filePath: string }>;
+  manifest: {
+    packId: string;
+    exportId: string;
+    createdAt: string;
+    totals: {
+      done: number;
+      failed: number;
+      total: number;
+    };
+  };
+}): Promise<void> => {
+  const archiver = await loadArchiver();
+  await new Promise<void>((resolve, reject) => {
+    const output = createWriteStream(params.outputFsPath);
+    const archive = archiver('zip', { zlib: { level: 9 } });
+    let settled = false;
+
+    const fail = (error: Error): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      reject(error);
+    };
+
+    output.on('close', () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      resolve();
+    });
+    output.on('error', fail);
+    archive.on('error', fail);
+
+    archive.pipe(output);
+    for (const sticker of params.stickers) {
+      archive.file(sticker.filePath, { name: `stickers/${sticker.seq}.png` });
+    }
+    archive.append(JSON.stringify(params.manifest, null, 2), { name: 'manifest.json' });
+    void Promise.resolve(archive.finalize()).catch((error) => {
+      fail(error instanceof Error ? error : new Error(toMessage(error)));
+    });
+  });
 };
 
 const processGeneratePack = async (job: Job<GeneratePackJobData>): Promise<void> => {
@@ -164,19 +301,78 @@ const processGeneratePack = async (job: Job<GeneratePackJobData>): Promise<void>
   }
 };
 
+const processExportZip = async (job: Job<ExportZipJobData>): Promise<void> => {
+  const { packId, exportId, createdAt, totals, items } = job.data;
+  if (!packId || !exportId || !createdAt || !totals || !Array.isArray(items)) {
+    throw new Error('invalid export-zip payload');
+  }
+
+  const exportDir = path.join(exportsRoot, packId);
+  await mkdir(exportDir, { recursive: true });
+
+  const outputFsPath = path.join(exportDir, `${exportId}.zip`);
+  try {
+    const stickers = [...items]
+      .filter((item) => Number.isInteger(item.seq) && item.seq > 0 && typeof item.outputPath === 'string')
+      .sort((left, right) => left.seq - right.seq)
+      .map((item) => ({
+        seq: item.seq,
+        filePath: toFsPathFromPublicDataPath(item.outputPath),
+      }));
+
+    if (stickers.length === 0) {
+      throw new Error('export requires at least one sticker');
+    }
+
+    await buildZipArchive({
+      outputFsPath,
+      stickers,
+      manifest: {
+        packId,
+        exportId,
+        createdAt,
+        totals,
+      },
+    });
+
+    await postExportStatus({
+      exportId,
+      status: 'ready',
+      outputPath: `/data/exports/${packId}/${exportId}.zip`,
+    });
+  } catch (error) {
+    const message = toMessage(error);
+    console.error(`[worker] export failed pack=${packId} export=${exportId}: ${message}`);
+    try {
+      await postExportStatus({
+        exportId,
+        status: 'failed',
+        error: message,
+      });
+    } catch (callbackError) {
+      console.error(`[worker] export callback failed export=${exportId}: ${toMessage(callbackError)}`);
+    }
+  }
+};
+
 async function bootstrap(): Promise<void> {
   readInternalToken();
 
   await mkdir(outputsRoot, { recursive: true });
+  await mkdir(exportsRoot, { recursive: true });
 
-  const worker = new Worker<GeneratePackJobData>(
+  const worker = new Worker<QueueJobData, void, QueueJobName>(
     queueName,
     async (job) => {
-      if (job.name !== 'generate-pack') {
-        console.warn(`[worker] ignored unsupported job name: ${job.name}`);
+      if (job.name === 'generate-pack') {
+        await processGeneratePack(job as Job<GeneratePackJobData>);
         return;
       }
-      await processGeneratePack(job);
+      if (job.name === 'export-zip') {
+        await processExportZip(job as Job<ExportZipJobData>);
+        return;
+      }
+      console.warn(`[worker] ignored unsupported job name: ${job.name}`);
     },
     {
       connection: workerConnection,

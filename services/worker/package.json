@@ -9,6 +9,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "archiver": "^7.0.1",
     "bullmq": "^5.43.0",
     "ioredis": "^5.5.0",
     "sharp": "^0.34.3"

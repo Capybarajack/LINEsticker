@@ -68,6 +68,27 @@ curl "http://localhost:8787/api/v1/packs/<packId>"
 curl "http://localhost:8787/api/v1/packs/<packId>/stickers"
 ```
 
+6. Retry a single item (only when item status is `done` or `failed`):
+```bash
+curl -X POST "http://localhost:8787/api/v1/packs/<packId>/items/<seq>/retry"
+```
+Response includes current `pack`, retried `item`, and `jobId` (when a new generate job is queued).
+
+7. Create a ZIP export (requires at least one `done` item):
+```bash
+curl -X POST "http://localhost:8787/api/v1/packs/<packId>/export"
+```
+Response returns `exportId`.
+
+8. Poll export status and download when ready:
+```bash
+curl "http://localhost:8787/api/v1/exports/<exportId>"
+curl -L "http://localhost:8787/api/v1/exports/<exportId>/download" -o stickers.zip
+```
+ZIP contents:
+- `stickers/<seq>.png` for done items
+- `manifest.json` with `packId`, `exportId`, `createdAt`, and totals (`done/failed/total`)
+
 Generated sticker outputs are written to:
 - `data/outputs/<packId>/<seq>.png`
 

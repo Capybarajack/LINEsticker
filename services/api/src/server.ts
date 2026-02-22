@@ -4,8 +4,8 @@ import { Queue } from 'bullmq';
 import Fastify from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { createWriteStream } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { access, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,8 @@ import type { FastifyRequest } from 'fastify';
 type ItemStatus = 'pending' | 'processing' | 'done' | 'failed';
 type PackStatus = 'draft' | 'queued' | 'processing' | 'completed' | 'failed';
 type JobStatus = 'queued' | 'processing' | 'completed' | 'failed';
+type ExportStatus = 'building' | 'ready' | 'failed';
+type QueueJobName = 'generate-pack' | 'export-zip';
 type JobEventType =
   | 'snapshot'
   | 'queued'
@@ -96,11 +98,46 @@ interface GeneratePackJobData {
   }>;
 }
 
+interface ExportZipJobData {
+  packId: string;
+  exportId: string;
+  createdAt: string;
+  totals: {
+    done: number;
+    failed: number;
+    total: number;
+  };
+  items: Array<{
+    seq: number;
+    outputPath: string;
+  }>;
+}
+
+type QueueJobData = GeneratePackJobData | ExportZipJobData;
+
 interface InternalStatusBody {
   jobId: string;
   status: 'processing' | 'done' | 'failed';
   outputPath?: string;
   error?: string;
+}
+
+interface InternalExportStatusBody {
+  status: 'ready' | 'failed';
+  outputPath?: string;
+  error?: string;
+}
+
+interface ExportRecord {
+  exportId: string;
+  packId: string;
+  jobId: string;
+  status: ExportStatus;
+  path?: string;
+  url?: string;
+  error?: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 const app = Fastify({ logger: true });
@@ -115,9 +152,10 @@ const dataRoot = process.env.DATA_DIR
   : path.resolve(moduleDir, '../../../data');
 const uploadsRoot = path.join(dataRoot, 'uploads');
 const outputsRoot = path.join(dataRoot, 'outputs');
+const exportsRoot = path.join(dataRoot, 'exports');
 
 const queueConnection = { url: redisUrl, maxRetriesPerRequest: null };
-const queue = new Queue<GeneratePackJobData, unknown, 'generate-pack'>(queueName, {
+const queue = new Queue<QueueJobData, unknown, QueueJobName>(queueName, {
   connection: queueConnection,
 });
 const eventBus = new EventEmitter();
@@ -126,6 +164,7 @@ eventBus.setMaxListeners(0);
 const uploads = new Map<string, UploadAsset>();
 const packs = new Map<string, PackRecord>();
 const jobs = new Map<string, JobRecord>();
+const exportRecords = new Map<string, ExportRecord>();
 
 const nowIso = (): string => new Date().toISOString();
 
@@ -140,6 +179,22 @@ const toAbsoluteUrl = (request: FastifyRequest, localPath: string): string => {
   const host = request.headers.host ?? `localhost:${port}`;
   const protocol = request.protocol ?? 'http';
   return `${protocol}://${host}${localPath}`;
+};
+
+const toFsPathFromPublicDataPath = (publicPath: string): string | undefined => {
+  if (!publicPath.startsWith('/data/')) {
+    return undefined;
+  }
+  const relativePath = publicPath.slice('/data/'.length);
+  if (!relativePath || relativePath.includes('..')) {
+    return undefined;
+  }
+  const resolvedPath = path.resolve(dataRoot, relativePath);
+  const resolvedRoot = path.resolve(dataRoot);
+  if (resolvedPath !== resolvedRoot && !resolvedPath.startsWith(`${resolvedRoot}${path.sep}`)) {
+    return undefined;
+  }
+  return resolvedPath;
 };
 
 const computeProgress = (items: PackItem[]): PackProgress => {
@@ -228,6 +283,58 @@ const emitJobEvent = (event: Omit<JobEvent, 'timestamp'>): void => {
   eventBus.emit('job-event', payload);
 };
 
+const hasActiveGenerateJob = (pack: PackRecord): boolean => {
+  if (!pack.jobId) {
+    return false;
+  }
+  const existingJob = jobs.get(pack.jobId);
+  return Boolean(existingJob && (existingJob.status === 'queued' || existingJob.status === 'processing'));
+};
+
+const enqueueGeneratePackJob = async (pack: PackRecord, items: PackItem[]): Promise<JobRecord> => {
+  const job = await queue.add(
+    'generate-pack',
+    {
+      packId: pack.packId,
+      items: items.map((item) => ({
+        seq: item.seq,
+        assetId: item.assetId,
+        sourcePath: item.sourcePath,
+      })),
+    },
+    {
+      removeOnComplete: 100,
+      removeOnFail: 100,
+    },
+  );
+
+  const timestamp = nowIso();
+  const jobId = String(job.id);
+  pack.jobId = jobId;
+  pack.status = 'queued';
+  pack.updatedAt = timestamp;
+  pack.progress = computeProgress(pack.items);
+
+  const jobRecord: JobRecord = {
+    jobId,
+    packId: pack.packId,
+    status: 'queued',
+    progress: pack.progress,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  };
+  jobs.set(jobId, jobRecord);
+
+  emitJobEvent({
+    jobId,
+    packId: pack.packId,
+    type: 'queued',
+    progress: pack.progress,
+  });
+
+  return jobRecord;
+};
+
 const normalizeToken = (value: string | string[] | undefined): string | undefined => {
   if (Array.isArray(value)) {
     return value[0];
@@ -242,6 +349,7 @@ async function bootstrap(): Promise<void> {
 
   await mkdir(uploadsRoot, { recursive: true });
   await mkdir(outputsRoot, { recursive: true });
+  await mkdir(exportsRoot, { recursive: true });
 
   await app.register(multipart);
   await app.register(fastifyStatic, {
@@ -362,57 +470,185 @@ async function bootstrap(): Promise<void> {
       return reply.code(404).send({ message: 'pack not found' });
     }
 
-    if (pack.jobId) {
-      const existingJob = jobs.get(pack.jobId);
-      if (existingJob && (existingJob.status === 'queued' || existingJob.status === 'processing')) {
-        return reply.code(409).send({ message: 'pack already has an active generate job', jobId: existingJob.jobId });
-      }
+    if (hasActiveGenerateJob(pack)) {
+      return reply.code(409).send({ message: 'pack already has an active generate job', jobId: pack.jobId });
     }
 
-    const job = await queue.add(
-      'generate-pack',
-      {
-        packId: pack.packId,
-        items: pack.items.map((item) => ({
-          seq: item.seq,
-          assetId: item.assetId,
-          sourcePath: item.sourcePath,
-        })),
-      },
-      {
-        removeOnComplete: 100,
-        removeOnFail: 100,
-      },
-    );
-
-    const jobId = String(job.id);
-    pack.jobId = jobId;
-    pack.status = 'queued';
-    pack.updatedAt = nowIso();
-    pack.progress = computeProgress(pack.items);
-
-    const jobRecord: JobRecord = {
-      jobId,
-      packId: pack.packId,
-      status: 'queued',
-      progress: pack.progress,
-      createdAt: nowIso(),
-      updatedAt: nowIso(),
-    };
-    jobs.set(jobId, jobRecord);
-
-    emitJobEvent({
-      jobId,
-      packId: pack.packId,
-      type: 'queued',
-      progress: pack.progress,
-    });
+    const jobRecord = await enqueueGeneratePackJob(pack, pack.items);
 
     return reply.code(202).send({
       packId: pack.packId,
-      jobId,
+      jobId: jobRecord.jobId,
       status: 'queued',
     });
+  });
+
+  app.post('/api/v1/packs/:packId/items/:seq/retry', async (request, reply) => {
+    const { packId, seq } = request.params as { packId: string; seq: string };
+    const pack = packs.get(packId);
+    if (!pack) {
+      return reply.code(404).send({ message: 'pack not found' });
+    }
+
+    const seqNum = Number(seq);
+    if (!Number.isInteger(seqNum) || seqNum < 1) {
+      return reply.code(400).send({ message: 'invalid seq' });
+    }
+
+    const item = pack.items.find((candidate) => candidate.seq === seqNum);
+    if (!item) {
+      return reply.code(404).send({ message: 'pack item not found' });
+    }
+    if (item.status !== 'failed' && item.status !== 'done') {
+      return reply.code(409).send({ message: 'retry is allowed only for failed or done items' });
+    }
+
+    item.status = 'pending';
+    item.outputPath = undefined;
+    item.error = undefined;
+    item.updatedAt = nowIso();
+
+    const progress = recalcPack(pack, true);
+    const activeJob = hasActiveGenerateJob(pack);
+    let jobId = pack.jobId ?? null;
+
+    if (activeJob && pack.jobId) {
+      const jobRecord = jobs.get(pack.jobId);
+      if (jobRecord) {
+        jobRecord.progress = progress;
+        jobRecord.updatedAt = nowIso();
+      }
+    } else {
+      const jobRecord = await enqueueGeneratePackJob(pack, [item]);
+      jobId = jobRecord.jobId;
+    }
+
+    return {
+      jobId,
+      pack: serializePack(pack),
+      item: serializeItem(item),
+    };
+  });
+
+  app.post('/api/v1/packs/:packId/export', async (request, reply) => {
+    const { packId } = request.params as { packId: string };
+    const pack = packs.get(packId);
+    if (!pack) {
+      return reply.code(404).send({ message: 'pack not found' });
+    }
+
+    recalcPack(pack, false);
+    const doneItems = pack.items
+      .filter((item) => item.status === 'done' && typeof item.outputPath === 'string')
+      .map((item) => ({ seq: item.seq, outputPath: item.outputPath as string }));
+    if (doneItems.length === 0) {
+      return reply.code(409).send({ message: 'export requires at least one done item' });
+    }
+
+    const exportId = randomUUID();
+    const timestamp = nowIso();
+    const exportRecord: ExportRecord = {
+      exportId,
+      packId,
+      jobId: '',
+      status: 'building',
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      url: `/api/v1/exports/${exportId}/download`,
+    };
+    exportRecords.set(exportId, exportRecord);
+
+    try {
+      const job = await queue.add(
+        'export-zip',
+        {
+          packId,
+          exportId,
+          createdAt: timestamp,
+          totals: {
+            done: pack.progress.done,
+            failed: pack.progress.failed,
+            total: pack.progress.total,
+          },
+          items: doneItems,
+        },
+        {
+          removeOnComplete: 100,
+          removeOnFail: 100,
+        },
+      );
+
+      const jobId = String(job.id);
+      exportRecord.jobId = jobId;
+      exportRecord.updatedAt = nowIso();
+      exportRecords.set(exportId, exportRecord);
+
+      return reply.code(202).send({
+        exportId,
+        packId,
+        jobId,
+        status: exportRecord.status,
+      });
+    } catch (error) {
+      exportRecord.status = 'failed';
+      exportRecord.error = toMessage(error);
+      exportRecord.updatedAt = nowIso();
+      exportRecords.set(exportId, exportRecord);
+      return reply.code(500).send({
+        message: 'failed to enqueue export job',
+        exportId,
+      });
+    }
+  });
+
+  app.get('/api/v1/exports/:exportId', async (request, reply) => {
+    const { exportId } = request.params as { exportId: string };
+    const exportRecord = exportRecords.get(exportId);
+    if (!exportRecord) {
+      return reply.code(404).send({ message: 'export not found' });
+    }
+
+    return {
+      exportId: exportRecord.exportId,
+      packId: exportRecord.packId,
+      jobId: exportRecord.jobId,
+      status: exportRecord.status,
+      path: exportRecord.path ?? null,
+      url: exportRecord.url ? toAbsoluteUrl(request, exportRecord.url) : null,
+      downloadUrl:
+        exportRecord.status === 'ready' && exportRecord.url
+          ? toAbsoluteUrl(request, exportRecord.url)
+          : null,
+      error: exportRecord.error ?? null,
+      createdAt: exportRecord.createdAt,
+      updatedAt: exportRecord.updatedAt,
+    };
+  });
+
+  app.get('/api/v1/exports/:exportId/download', async (request, reply) => {
+    const { exportId } = request.params as { exportId: string };
+    const exportRecord = exportRecords.get(exportId);
+    if (!exportRecord) {
+      return reply.code(404).send({ message: 'export not found' });
+    }
+    if (exportRecord.status !== 'ready' || !exportRecord.path) {
+      return reply.code(409).send({ message: 'export is not ready' });
+    }
+
+    const filePath = toFsPathFromPublicDataPath(exportRecord.path);
+    if (!filePath) {
+      return reply.code(500).send({ message: 'invalid export file path' });
+    }
+
+    try {
+      await access(filePath);
+    } catch {
+      return reply.code(404).send({ message: 'export file not found' });
+    }
+
+    reply.header('content-type', 'application/zip');
+    reply.header('content-disposition', `attachment; filename="${exportRecord.exportId}.zip"`);
+    return reply.send(createReadStream(filePath));
   });
 
   app.post('/api/v1/internal/packs/:packId/items/:seq/status', async (request, reply) => {
@@ -452,6 +688,7 @@ async function bootstrap(): Promise<void> {
       item.outputPath = body.outputPath;
       item.error = undefined;
     } else if (body.status === 'failed') {
+      item.outputPath = undefined;
       item.error = body.error ?? 'generation failed';
     }
 
@@ -504,6 +741,46 @@ async function bootstrap(): Promise<void> {
       status: item.status,
       packStatus: pack.status,
       progress,
+    };
+  });
+
+  app.post('/api/v1/internal/exports/:exportId/status', async (request, reply) => {
+    const token = normalizeToken(request.headers['x-internal-token']);
+    if (!token || token !== internalToken) {
+      return reply.code(401).send({ message: 'unauthorized' });
+    }
+
+    const { exportId } = request.params as { exportId: string };
+    const exportRecord = exportRecords.get(exportId);
+    if (!exportRecord) {
+      return reply.code(404).send({ message: 'export not found' });
+    }
+
+    const body = request.body as InternalExportStatusBody | undefined;
+    if (!body || (body.status !== 'ready' && body.status !== 'failed')) {
+      return reply.code(400).send({ message: 'status is required' });
+    }
+    if (body.status === 'ready' && !body.outputPath) {
+      return reply.code(400).send({ message: 'outputPath is required when status is ready' });
+    }
+
+    exportRecord.status = body.status;
+    exportRecord.updatedAt = nowIso();
+    if (body.status === 'ready') {
+      exportRecord.path = body.outputPath;
+      exportRecord.url = `/api/v1/exports/${exportId}/download`;
+      exportRecord.error = undefined;
+    } else {
+      exportRecord.path = undefined;
+      exportRecord.url = undefined;
+      exportRecord.error = body.error ?? 'export failed';
+    }
+
+    return {
+      ok: true,
+      exportId,
+      status: exportRecord.status,
+      path: exportRecord.path ?? null,
     };
   });
 
