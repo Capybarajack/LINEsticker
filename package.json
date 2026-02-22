@@ -1,0 +1,18 @@
+{
+  "name": "line-sticker-generator",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/*",
+    "services/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:api": "npm --workspace services/api run dev",
+    "dev:worker": "npm --workspace services/worker run dev",
+    "dev:web": "npm --workspace apps/mobile-web run dev",
+    "dev": "echo Run dev:api, dev:worker, dev:web in separate terminals",
+    "lint": "echo \"TODO\"",
+    "test": "echo \"TODO\""
+  }
+}

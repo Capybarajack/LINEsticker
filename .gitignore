@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.env
+.env.local
+*.log
+coverage/
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Docker volumes (optional)
+minio-data/
+postgres-data/
