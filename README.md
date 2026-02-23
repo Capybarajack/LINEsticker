@@ -48,6 +48,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\dev-local.ps1 -NoWeb -NoRemBg
 Notes:
 - API and worker require `INTERNAL_TOKEN`.
 - `dev-local.ps1` auto-sets `INTERNAL_TOKEN` (default: `local-dev-token`) and propagates local defaults for API/worker/web env vars.
+- If you only need API/worker/web locally, run with `-NoRemBg` to skip the rembg service (and Python checks).
+- Python launcher fallback is supported in this order: `python`, then `py`.
 - The script warns if Redis at `localhost:6379` is not reachable.
 
 Stop helper:

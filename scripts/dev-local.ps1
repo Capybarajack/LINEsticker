@@ -90,6 +90,7 @@ Set-Location -Path $repoRoot
 
 $needsNode = (-not $NoApi) -or (-not $NoWorker) -or (-not $NoWeb)
 $needsPython = -not $NoRemBg
+$pythonCmd = $null
 
 if (-not (Test-CommandAvailable 'node')) {
     Write-Error "Node.js was not found in PATH. Install Node.js LTS and retry."
@@ -103,12 +104,6 @@ if (-not (Test-CommandAvailable 'npm.cmd')) {
     exit 1
 }
 
-if (-not (Test-CommandAvailable 'python')) {
-    Write-Error "Python was not found in PATH. Install Python 3 and retry."
-    Write-Host "Install hint: https://www.python.org/downloads/" -ForegroundColor Yellow
-    exit 1
-}
-
 if ($needsNode) {
     if (-not (Test-Path (Join-Path $repoRoot 'node_modules'))) {
         Write-Error "JavaScript dependencies are missing (node_modules not found)."
@@ -118,10 +113,22 @@ if ($needsNode) {
 }
 
 if ($needsPython) {
-    & python -c "import fastapi, uvicorn, rembg, PIL, multipart" *> $null
+    if (Test-CommandAvailable 'python') {
+        $pythonCmd = 'python'
+    }
+    elseif (Test-CommandAvailable 'py') {
+        $pythonCmd = 'py'
+    }
+    else {
+        Write-Error "Python was not found in PATH. Install Python 3 and retry."
+        Write-Host "Install hint: https://www.python.org/downloads/" -ForegroundColor Yellow
+        exit 1
+    }
+
+    & $pythonCmd -c "import fastapi, uvicorn, rembg, PIL, multipart" *> $null
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Python dependencies for rembg service are missing."
-        Write-Host "Install hint: python -m pip install -r services/rembg-service/requirements.txt" -ForegroundColor Yellow
+        Write-Host "Install hint: $pythonCmd -m pip install -r services/rembg-service/requirements.txt" -ForegroundColor Yellow
         exit 1
     }
 }
@@ -163,7 +170,7 @@ $serviceSpecs = @(
     [PSCustomObject]@{
         Name = 'rembg-service'
         Enabled = -not $NoRemBg
-        Command = 'python -m uvicorn app:app --host 0.0.0.0 --port 8008'
+        Command = "$pythonCmd -m uvicorn app:app --host 0.0.0.0 --port 8008"
         WorkingDirectory = Join-Path $repoRoot 'services/rembg-service'
         Url = $resolvedEnv.REMBG_SERVICE_URL
     },
