@@ -97,3 +97,35 @@ Generated sticker outputs are written to:
 - API stores pack/upload/job metadata in memory (lost on API restart).
 - Worker reports per-item status via internal callback endpoint using `INTERNAL_TOKEN`.
 - Output assets are exposed by API static route under `/data/*`.
+
+## Frontend Phase 3
+
+`apps/mobile-web` now includes a mobile-friendly Vue 3 wizard for:
+- Step 1 upload reference image
+- Step 2 configure count (`8/16/24/32/40`) and generate seq rows
+- Step 3 start generation and track live progress (SSE with 3s polling fallback)
+- Step 4 retry single item, create export ZIP, poll export every 2s, download when ready
+
+### Run frontend
+
+```bash
+# Optional: override API URL (default is http://localhost:8787)
+set VITE_API_BASE_URL=http://localhost:8787
+
+# Start dev server
+npm --workspace apps/mobile-web run dev
+```
+
+### Build check
+
+```bash
+npm.cmd --workspace apps/mobile-web run build
+```
+
+### Quick test flow
+
+1. Upload any PNG/JPG on Step 1.
+2. Select sticker count and click `Generate seq rows` on Step 2.
+3. Click `Start generation` on Step 3 and watch progress/status updates.
+4. In Step 4, retry a `done` or `failed` item.
+5. Click `Create export zip`, wait for `ready`, then click `Download ZIP`.
