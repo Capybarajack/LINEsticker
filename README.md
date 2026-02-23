@@ -21,6 +21,12 @@ Compose starts:
 - `api` (`http://localhost:8787`)
 - `worker` (background processor)
 
+## Runtime env knobs
+
+- `RETRY_MAX_ATTEMPTS` (default `2`): max retry calls allowed per pack item.
+- `RETRY_BACKOFF_MS` (default `3000`): minimum delay between retry calls for the same item.
+- `ZIP_TTL_HOURS` (default `24`): export ZIP lifetime after export status becomes `ready`.
+
 ## Health
 
 - API: `GET http://localhost:8787/health`
@@ -72,7 +78,10 @@ curl "http://localhost:8787/api/v1/packs/<packId>/stickers"
 ```bash
 curl -X POST "http://localhost:8787/api/v1/packs/<packId>/items/<seq>/retry"
 ```
-Response includes current `pack`, retried `item`, and `jobId` (when a new generate job is queued).
+Behavior:
+- Retry is rejected with `409` when per-item retry count has reached `RETRY_MAX_ATTEMPTS`.
+- Retry is rejected with `429` when called before backoff window, with JSON including `retryAfterMs`.
+- Accepted retry clears item output/error, sets the item back to `pending`, and keeps existing queue behavior.
 
 7. Create a ZIP export (requires at least one `done` item):
 ```bash
@@ -85,6 +94,11 @@ Response returns `exportId`.
 curl "http://localhost:8787/api/v1/exports/<exportId>"
 curl -L "http://localhost:8787/api/v1/exports/<exportId>/download" -o stickers.zip
 ```
+Behavior:
+- API sets `expiresAt` when export status becomes `ready`.
+- After expiry (`ZIP_TTL_HOURS`), both status/download endpoints return `410` (`export expired` preferred flow).
+- API periodically cleans expired ZIPs under `data/exports/*` and removes in-memory export records.
+
 ZIP contents:
 - `stickers/<seq>.png` for done items
 - `manifest.json` with `packId`, `exportId`, `createdAt`, and totals (`done/failed/total`)
@@ -96,6 +110,7 @@ Generated sticker outputs are written to:
 
 - API stores pack/upload/job metadata in memory (lost on API restart).
 - Worker reports per-item status via internal callback endpoint using `INTERNAL_TOKEN`.
+- Worker export callback contract remains `status` (`ready`/`failed`) + optional `outputPath`.
 - Output assets are exposed by API static route under `/data/*`.
 
 ## Frontend Phase 3
@@ -127,5 +142,25 @@ npm.cmd --workspace apps/mobile-web run build
 1. Upload any PNG/JPG on Step 1.
 2. Select sticker count and click `Generate seq rows` on Step 2.
 3. Click `Start generation` on Step 3 and watch progress/status updates.
-4. In Step 4, retry a `done` or `failed` item.
-5. Click `Create export zip`, wait for `ready`, then click `Download ZIP`.
+4. In Step 4, retry a `done` or `failed` item; if you click retry too quickly, expect `429` with `retryAfterMs`.
+5. Click `Create export zip`, wait for `ready`, then click `Download ZIP` before TTL.
+6. After TTL passes, status/download should return `410`.
+
+### Smoke helper (curl)
+
+```bash
+# 1) Upload
+curl -X POST "http://localhost:8787/api/v1/uploads/reference" -F "file=@./example.png"
+
+# 2) Create pack + generate
+curl -X POST "http://localhost:8787/api/v1/packs" -H "content-type: application/json" -d "{\"items\":[{\"seq\":1,\"assetId\":\"<assetId>\"}]}"
+curl -X POST "http://localhost:8787/api/v1/packs/<packId>/generate"
+
+# 3) Retry item (may return 429 if backoff window is active)
+curl -X POST "http://localhost:8787/api/v1/packs/<packId>/items/1/retry"
+
+# 4) Export + poll + download before TTL
+curl -X POST "http://localhost:8787/api/v1/packs/<packId>/export"
+curl "http://localhost:8787/api/v1/exports/<exportId>"
+curl -L "http://localhost:8787/api/v1/exports/<exportId>/download" -o stickers.zip
+```

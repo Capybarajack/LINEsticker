@@ -95,6 +95,7 @@ export interface GetExportResponse {
   packId: string;
   jobId: string;
   status: ExportStatus;
+  expiresAt: string | null;
   path: string | null;
   url: string | null;
   downloadUrl: string | null;

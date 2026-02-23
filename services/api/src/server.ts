@@ -5,7 +5,7 @@ import Fastify from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { access, mkdir } from 'node:fs/promises';
+import { access, mkdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
@@ -37,6 +37,8 @@ interface PackItem {
   assetId: string;
   sourcePath: string;
   status: ItemStatus;
+  retryCount: number;
+  lastRetryAt?: string;
   outputPath?: string;
   error?: string;
   updatedAt: string;
@@ -133,6 +135,7 @@ interface ExportRecord {
   packId: string;
   jobId: string;
   status: ExportStatus;
+  expiresAt?: string;
   path?: string;
   url?: string;
   error?: string;
@@ -140,11 +143,28 @@ interface ExportRecord {
   updatedAt: string;
 }
 
+const readEnvInt = (name: string, fallback: number): number => {
+  const rawValue = process.env[name];
+  if (rawValue === undefined) {
+    return fallback;
+  }
+  const parsed = Number.parseInt(rawValue, 10);
+  if (Number.isNaN(parsed) || parsed < 0) {
+    return fallback;
+  }
+  return parsed;
+};
+
 const app = Fastify({ logger: true });
 const port = Number(process.env.API_PORT ?? 8787);
 const redisUrl = process.env.REDIS_URL ?? 'redis://localhost:6379';
 const queueName = process.env.JOB_QUEUE_NAME ?? 'sticker-pack-jobs';
 const internalToken = process.env.INTERNAL_TOKEN;
+const retryMaxAttempts = readEnvInt('RETRY_MAX_ATTEMPTS', 2);
+const retryBackoffMs = readEnvInt('RETRY_BACKOFF_MS', 3000);
+const zipTtlHours = readEnvInt('ZIP_TTL_HOURS', 24);
+const zipTtlMs = zipTtlHours * 60 * 60 * 1000;
+const exportCleanupIntervalMs = 5 * 60 * 1000;
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 const dataRoot = process.env.DATA_DIR
@@ -165,8 +185,11 @@ const uploads = new Map<string, UploadAsset>();
 const packs = new Map<string, PackRecord>();
 const jobs = new Map<string, JobRecord>();
 const exportRecords = new Map<string, ExportRecord>();
+let exportCleanupTimer: NodeJS.Timeout | undefined;
 
 const nowIso = (): string => new Date().toISOString();
+
+const computeExportExpiresAt = (): string => new Date(Date.now() + zipTtlMs).toISOString();
 
 const toMessage = (error: unknown): string => {
   if (error instanceof Error) {
@@ -195,6 +218,57 @@ const toFsPathFromPublicDataPath = (publicPath: string): string | undefined => {
     return undefined;
   }
   return resolvedPath;
+};
+
+const toExportFilePath = (exportRecord: ExportRecord): string => {
+  return path.join(exportsRoot, exportRecord.packId, `${exportRecord.exportId}.zip`);
+};
+
+const isExportExpired = (exportRecord: ExportRecord, nowMs: number = Date.now()): boolean => {
+  if (!exportRecord.expiresAt) {
+    return false;
+  }
+  const expiresAtMs = Date.parse(exportRecord.expiresAt);
+  if (Number.isNaN(expiresAtMs)) {
+    return false;
+  }
+  return nowMs >= expiresAtMs;
+};
+
+const markExportExpired = (exportRecord: ExportRecord): void => {
+  exportRecord.status = 'failed';
+  exportRecord.path = undefined;
+  exportRecord.url = undefined;
+  exportRecord.error = 'export expired';
+  exportRecord.updatedAt = nowIso();
+};
+
+const cleanupExpiredExports = async (): Promise<void> => {
+  const nowMs = Date.now();
+  for (const exportRecord of exportRecords.values()) {
+    if (!isExportExpired(exportRecord, nowMs)) {
+      continue;
+    }
+
+    const filePath = toExportFilePath(exportRecord);
+    try {
+      await unlink(filePath);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT') {
+        app.log.warn(
+          {
+            exportId: exportRecord.exportId,
+            filePath,
+            error: toMessage(error),
+          },
+          'failed to remove expired export file',
+        );
+      }
+    }
+
+    exportRecords.delete(exportRecord.exportId);
+  }
 };
 
 const computeProgress = (items: PackItem[]): PackProgress => {
@@ -357,7 +431,18 @@ async function bootstrap(): Promise<void> {
     prefix: '/data/',
   });
 
+  exportCleanupTimer = setInterval(() => {
+    void cleanupExpiredExports().catch((error) => {
+      app.log.warn({ error: toMessage(error) }, 'export cleanup failed');
+    });
+  }, exportCleanupIntervalMs);
+  exportCleanupTimer.unref?.();
+
   app.addHook('onClose', async () => {
+    if (exportCleanupTimer) {
+      clearInterval(exportCleanupTimer);
+      exportCleanupTimer = undefined;
+    }
     await queue.close();
   });
 
@@ -440,6 +525,7 @@ async function bootstrap(): Promise<void> {
         assetId: raw.assetId,
         sourcePath: upload.filePath,
         status: 'pending',
+        retryCount: 0,
         updatedAt: nowIso(),
       });
     }
@@ -502,7 +588,29 @@ async function bootstrap(): Promise<void> {
     if (item.status !== 'failed' && item.status !== 'done') {
       return reply.code(409).send({ message: 'retry is allowed only for failed or done items' });
     }
+    if (item.retryCount >= retryMaxAttempts) {
+      return reply.code(409).send({
+        message: 'retry limit reached',
+        retryCount: item.retryCount,
+        maxAttempts: retryMaxAttempts,
+      });
+    }
 
+    if (retryBackoffMs > 0 && item.lastRetryAt) {
+      const lastRetryAtMs = Date.parse(item.lastRetryAt);
+      if (!Number.isNaN(lastRetryAtMs)) {
+        const elapsedMs = Date.now() - lastRetryAtMs;
+        if (elapsedMs < retryBackoffMs) {
+          return reply.code(429).send({
+            message: 'retry backoff in effect',
+            retryAfterMs: retryBackoffMs - elapsedMs,
+          });
+        }
+      }
+    }
+
+    item.retryCount += 1;
+    item.lastRetryAt = nowIso();
     item.status = 'pending';
     item.outputPath = undefined;
     item.error = undefined;
@@ -607,12 +715,23 @@ async function bootstrap(): Promise<void> {
     if (!exportRecord) {
       return reply.code(404).send({ message: 'export not found' });
     }
+    if (isExportExpired(exportRecord)) {
+      markExportExpired(exportRecord);
+      return reply.code(410).send({
+        message: 'export expired',
+        exportId: exportRecord.exportId,
+        packId: exportRecord.packId,
+        status: exportRecord.status,
+        expiresAt: exportRecord.expiresAt ?? null,
+      });
+    }
 
     return {
       exportId: exportRecord.exportId,
       packId: exportRecord.packId,
       jobId: exportRecord.jobId,
       status: exportRecord.status,
+      expiresAt: exportRecord.expiresAt ?? null,
       path: exportRecord.path ?? null,
       url: exportRecord.url ? toAbsoluteUrl(request, exportRecord.url) : null,
       downloadUrl:
@@ -630,6 +749,14 @@ async function bootstrap(): Promise<void> {
     const exportRecord = exportRecords.get(exportId);
     if (!exportRecord) {
       return reply.code(404).send({ message: 'export not found' });
+    }
+    if (isExportExpired(exportRecord)) {
+      markExportExpired(exportRecord);
+      return reply.code(410).send({
+        message: 'export expired',
+        exportId: exportRecord.exportId,
+        expiresAt: exportRecord.expiresAt ?? null,
+      });
     }
     if (exportRecord.status !== 'ready' || !exportRecord.path) {
       return reply.code(409).send({ message: 'export is not ready' });
@@ -770,10 +897,12 @@ async function bootstrap(): Promise<void> {
       exportRecord.path = body.outputPath;
       exportRecord.url = `/api/v1/exports/${exportId}/download`;
       exportRecord.error = undefined;
+      exportRecord.expiresAt = computeExportExpiresAt();
     } else {
       exportRecord.path = undefined;
       exportRecord.url = undefined;
       exportRecord.error = body.error ?? 'export failed';
+      exportRecord.expiresAt = undefined;
     }
 
     return {
