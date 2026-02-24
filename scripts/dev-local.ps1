@@ -133,7 +133,16 @@ if ($needsPython) {
     }
 }
 
-if (-not (Test-TcpPort -HostName 'localhost' -Port 6379 -TimeoutMs 1000)) {
+$queueMode = [Environment]::GetEnvironmentVariable('QUEUE_MODE', 'Process')
+if ([string]::IsNullOrWhiteSpace($queueMode)) {
+    $queueMode = 'local'
+    [Environment]::SetEnvironmentVariable('QUEUE_MODE', $queueMode, 'Process')
+}
+else {
+    $queueMode = $queueMode.ToLowerInvariant()
+}
+
+if ($queueMode -eq 'redis' -and -not (Test-TcpPort -HostName 'localhost' -Port 6379 -TimeoutMs 1000)) {
     Write-Warning "Redis at localhost:6379 is not reachable. API/worker may fail until Redis is running."
 }
 
@@ -154,7 +163,9 @@ else {
 
 [Environment]::SetEnvironmentVariable('INTERNAL_TOKEN', $resolvedEnv.INTERNAL_TOKEN, 'Process')
 $resolvedEnv.API_BASE_URL = Get-OrSetProcessEnv -Name 'API_BASE_URL' -DefaultValue 'http://localhost:8787'
+$resolvedEnv.QUEUE_MODE = Get-OrSetProcessEnv -Name 'QUEUE_MODE' -DefaultValue 'local'
 $resolvedEnv.REDIS_URL = Get-OrSetProcessEnv -Name 'REDIS_URL' -DefaultValue 'redis://localhost:6379'
+$resolvedEnv.LOCAL_QUEUE_POLL_MS = Get-OrSetProcessEnv -Name 'LOCAL_QUEUE_POLL_MS' -DefaultValue '1000'
 $resolvedEnv.REMBG_SERVICE_URL = Get-OrSetProcessEnv -Name 'REMBG_SERVICE_URL' -DefaultValue 'http://localhost:8008'
 $resolvedEnv.RETRY_MAX_ATTEMPTS = Get-OrSetProcessEnv -Name 'RETRY_MAX_ATTEMPTS' -DefaultValue '2'
 $resolvedEnv.RETRY_BACKOFF_MS = Get-OrSetProcessEnv -Name 'RETRY_BACKOFF_MS' -DefaultValue '3000'

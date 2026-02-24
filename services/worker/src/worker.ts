@@ -1,7 +1,6 @@
 import { Worker } from 'bullmq';
-import type { Job } from 'bullmq';
 import { createWriteStream } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
@@ -9,6 +8,7 @@ import sharp from 'sharp';
 type CallbackStatus = 'processing' | 'done' | 'failed';
 type ExportCallbackStatus = 'ready' | 'failed';
 type QueueJobName = 'generate-pack' | 'export-zip';
+type QueueMode = 'redis' | 'local';
 
 interface GeneratePackItem {
   seq: number;
@@ -38,12 +38,38 @@ interface ExportZipJobData {
 
 type QueueJobData = GeneratePackJobData | ExportZipJobData;
 
+interface QueueJobLike<TData> {
+  id: string | number;
+  data: TData;
+}
+
+interface LocalQueueJobFile {
+  id: string;
+  name: QueueJobName;
+  data: QueueJobData;
+  createdAt: string;
+}
+
+const readEnvInt = (name: string, fallback: number, minValue: number): number => {
+  const rawValue = process.env[name];
+  if (rawValue === undefined) {
+    return fallback;
+  }
+  const parsed = Number.parseInt(rawValue, 10);
+  if (Number.isNaN(parsed) || parsed < minValue) {
+    return fallback;
+  }
+  return parsed;
+};
+
 const redisUrl = process.env.REDIS_URL ?? 'redis://localhost:6379';
 const rembgServiceUrl = process.env.REMBG_SERVICE_URL ?? 'http://localhost:8008';
 const apiBaseUrl = process.env.API_BASE_URL ?? 'http://localhost:8787';
 const internalToken = process.env.INTERNAL_TOKEN;
 const queueName = process.env.JOB_QUEUE_NAME ?? 'sticker-pack-jobs';
-const concurrency = Number(process.env.WORKER_CONCURRENCY ?? 1);
+const queueMode: QueueMode = process.env.QUEUE_MODE?.toLowerCase() === 'local' ? 'local' : 'redis';
+const concurrency = readEnvInt('WORKER_CONCURRENCY', 1, 1);
+const localQueuePollMs = readEnvInt('LOCAL_QUEUE_POLL_MS', 1000, 1);
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 const dataRoot = process.env.DATA_DIR
@@ -51,8 +77,10 @@ const dataRoot = process.env.DATA_DIR
   : path.resolve(moduleDir, '../../../data');
 const outputsRoot = path.join(dataRoot, 'outputs');
 const exportsRoot = path.join(dataRoot, 'exports');
-
-const workerConnection = { url: redisUrl, maxRetriesPerRequest: null };
+const localQueueRoot = path.join(dataRoot, 'local-queue', queueName);
+const localQueuePendingDir = path.join(localQueueRoot, 'pending');
+const localQueueProcessingDir = path.join(localQueueRoot, 'processing');
+const localQueueFailedDir = path.join(localQueueRoot, 'failed');
 
 const toMessage = (error: unknown): string => {
   if (error instanceof Error) {
@@ -246,7 +274,7 @@ const buildZipArchive = async (params: {
   });
 };
 
-const processGeneratePack = async (job: Job<GeneratePackJobData>): Promise<void> => {
+const processGeneratePack = async (job: QueueJobLike<GeneratePackJobData>): Promise<void> => {
   const packId = job.data.packId;
   if (!packId || !Array.isArray(job.data.items)) {
     throw new Error('invalid generate-pack payload');
@@ -301,7 +329,7 @@ const processGeneratePack = async (job: Job<GeneratePackJobData>): Promise<void>
   }
 };
 
-const processExportZip = async (job: Job<ExportZipJobData>): Promise<void> => {
+const processExportZip = async (job: QueueJobLike<ExportZipJobData>): Promise<void> => {
   const { packId, exportId, createdAt, totals, items } = job.data;
   if (!packId || !exportId || !createdAt || !totals || !Array.isArray(items)) {
     throw new Error('invalid export-zip payload');
@@ -355,49 +383,189 @@ const processExportZip = async (job: Job<ExportZipJobData>): Promise<void> => {
   }
 };
 
+const isQueueJobName = (value: unknown): value is QueueJobName => {
+  return value === 'generate-pack' || value === 'export-zip';
+};
+
+const parseLocalQueueJobFile = (jsonPayload: string): LocalQueueJobFile => {
+  const parsed = JSON.parse(jsonPayload) as Partial<LocalQueueJobFile>;
+  if (typeof parsed.id !== 'string' || parsed.id.length === 0) {
+    throw new Error('invalid local queue job id');
+  }
+  if (!isQueueJobName(parsed.name)) {
+    throw new Error('invalid local queue job name');
+  }
+  if (parsed.data === undefined || parsed.data === null || typeof parsed.data !== 'object') {
+    throw new Error('invalid local queue job data');
+  }
+
+  return {
+    id: parsed.id,
+    name: parsed.name,
+    data: parsed.data as QueueJobData,
+    createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : new Date().toISOString(),
+  };
+};
+
+const dispatchQueueJob = async (name: QueueJobName, job: QueueJobLike<QueueJobData>): Promise<void> => {
+  if (name === 'generate-pack') {
+    await processGeneratePack(job as QueueJobLike<GeneratePackJobData>);
+    return;
+  }
+  await processExportZip(job as QueueJobLike<ExportZipJobData>);
+};
+
+const runLocalQueuePass = async (): Promise<void> => {
+  const pendingEntries = await readdir(localQueuePendingDir, { withFileTypes: true });
+  const pendingFiles = pendingEntries
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.json'))
+    .map((entry) => entry.name)
+    .sort();
+
+  for (const fileName of pendingFiles) {
+    const pendingPath = path.join(localQueuePendingDir, fileName);
+    const processingPath = path.join(localQueueProcessingDir, fileName);
+    try {
+      await rename(pendingPath, processingPath);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'EEXIST') {
+        continue;
+      }
+      throw error;
+    }
+
+    try {
+      const payload = await readFile(processingPath, 'utf8');
+      const localJob = parseLocalQueueJobFile(payload);
+      await dispatchQueueJob(localJob.name, {
+        id: localJob.id,
+        data: localJob.data,
+      });
+      await unlink(processingPath);
+      console.log(`[worker] completed local job=${localJob.id}`);
+    } catch (error) {
+      const message = toMessage(error);
+      const failedPath = path.join(localQueueFailedDir, `${path.parse(fileName).name}-${Date.now()}.json`);
+      console.error(`[worker] failed local job file=${fileName}: ${message}`);
+      try {
+        await rename(processingPath, failedPath);
+      } catch (moveError) {
+        const moveCode = (moveError as NodeJS.ErrnoException).code;
+        if (moveCode !== 'ENOENT') {
+          console.error(`[worker] failed moving local job file=${fileName} to failed: ${toMessage(moveError)}`);
+        }
+      }
+    }
+  }
+};
+
+const startLocalQueueWorker = (): { shutdown: () => Promise<void> } => {
+  let stopping = false;
+  let polling = false;
+  let idleResolver: (() => void) | undefined;
+
+  const poll = async (): Promise<void> => {
+    if (stopping || polling) {
+      return;
+    }
+
+    polling = true;
+    try {
+      await runLocalQueuePass();
+    } catch (error) {
+      console.error(`[worker] local queue poll failed: ${toMessage(error)}`);
+    } finally {
+      polling = false;
+      if (stopping && idleResolver) {
+        idleResolver();
+        idleResolver = undefined;
+      }
+    }
+  };
+
+  void poll();
+  const timer = setInterval(() => {
+    void poll();
+  }, localQueuePollMs);
+  timer.unref?.();
+
+  return {
+    shutdown: async () => {
+      stopping = true;
+      clearInterval(timer);
+      if (polling) {
+        await new Promise<void>((resolve) => {
+          idleResolver = resolve;
+        });
+      }
+    },
+  };
+};
+
 async function bootstrap(): Promise<void> {
   readInternalToken();
 
   await mkdir(outputsRoot, { recursive: true });
   await mkdir(exportsRoot, { recursive: true });
+  let shutdownRuntime: () => Promise<void>;
 
-  const worker = new Worker<QueueJobData, void, QueueJobName>(
-    queueName,
-    async (job) => {
-      if (job.name === 'generate-pack') {
-        await processGeneratePack(job as Job<GeneratePackJobData>);
-        return;
-      }
-      if (job.name === 'export-zip') {
-        await processExportZip(job as Job<ExportZipJobData>);
-        return;
-      }
-      console.warn(`[worker] ignored unsupported job name: ${job.name}`);
-    },
-    {
-      connection: workerConnection,
-      concurrency,
-    },
-  );
+  if (queueMode === 'local') {
+    await mkdir(localQueuePendingDir, { recursive: true });
+    await mkdir(localQueueProcessingDir, { recursive: true });
+    await mkdir(localQueueFailedDir, { recursive: true });
 
-  worker.on('completed', (job) => {
-    console.log(`[worker] completed job=${job.id}`);
-  });
+    const localWorker = startLocalQueueWorker();
+    console.log(`[worker] listening local queue=${queueName} pollMs=${localQueuePollMs}`);
+    shutdownRuntime = async () => {
+      await localWorker.shutdown();
+    };
+  } else {
+    const workerConnection = { url: redisUrl, maxRetriesPerRequest: null };
+    const worker = new Worker<QueueJobData, void, QueueJobName>(
+      queueName,
+      async (job) => {
+        if (job.id === undefined) {
+          throw new Error('queue job id is missing');
+        }
+        await dispatchQueueJob(job.name, {
+          id: job.id,
+          data: job.data,
+        });
+      },
+      {
+        connection: workerConnection,
+        concurrency,
+      },
+    );
 
-  worker.on('failed', (job, error) => {
-    const jobId = job?.id ?? 'unknown';
-    console.error(`[worker] failed job=${jobId}: ${toMessage(error)}`);
-  });
+    worker.on('completed', (job) => {
+      console.log(`[worker] completed job=${job.id}`);
+    });
 
-  worker.on('error', (error) => {
-    console.error(`[worker] runtime error: ${toMessage(error)}`);
-  });
+    worker.on('failed', (job, error) => {
+      const jobId = job?.id ?? 'unknown';
+      console.error(`[worker] failed job=${jobId}: ${toMessage(error)}`);
+    });
 
-  console.log(`[worker] listening queue=${queueName} redis=${redisUrl}`);
+    worker.on('error', (error) => {
+      console.error(`[worker] runtime error: ${toMessage(error)}`);
+    });
 
+    console.log(`[worker] listening queue=${queueName} redis=${redisUrl}`);
+    shutdownRuntime = async () => {
+      await worker.close();
+    };
+  }
+
+  let shuttingDown = false;
   const shutdown = async (): Promise<void> => {
+    if (shuttingDown) {
+      return;
+    }
+    shuttingDown = true;
     console.log('[worker] shutting down');
-    await worker.close();
+    await shutdownRuntime();
     process.exit(0);
   };
 

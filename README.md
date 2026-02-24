@@ -2,8 +2,8 @@
 
 Monorepo services:
 - Frontend shell: `apps/mobile-web`
-- API: `services/api` (in-memory packs/uploads + BullMQ enqueue + SSE)
-- Worker: `services/worker` (rembg + resize to LINE dimensions)
+- API: `services/api` (in-memory packs/uploads + queue enqueue + SSE)
+- Worker: `services/worker` (rembg + resize to LINE dimensions + queue consumer)
 - Background removal service: `services/rembg-service` (real `rembg.remove()`)
 
 Phase 1 intentionally keeps **no-login** and **no-database** mode. API state is in memory and files are stored locally under `data/`.
@@ -16,17 +16,21 @@ Phase 1 intentionally keeps **no-login** and **no-database** mode. API state is 
    - `docker compose -f docker-compose.dev.yml up --build`
 
 Compose starts:
-- `redis` (BullMQ broker)
+- `redis` (used when `QUEUE_MODE=redis`)
 - `rembg-service` (`http://localhost:8008`)
 - `api` (`http://localhost:8787`)
 - `worker` (background processor)
+
+Queue mode:
+- `QUEUE_MODE=redis` (default): API/worker use BullMQ via `REDIS_URL`.
+- `QUEUE_MODE=local`: API writes jobs to `data/local-queue/<JOB_QUEUE_NAME>/pending` and worker polls local files (no Redis connection).
 
 ## No Docker (Local Dev on Windows)
 
 Prerequisites:
 - Node.js (includes `npm`)
 - Python 3.x
-- Redis reachable at `localhost:6379`
+- Redis (only needed when `QUEUE_MODE=redis`)
 
 One-command launcher:
 ```powershell
@@ -48,9 +52,10 @@ powershell -ExecutionPolicy Bypass -File .\scripts\dev-local.ps1 -NoWeb -NoRemBg
 Notes:
 - API and worker require `INTERNAL_TOKEN`.
 - `dev-local.ps1` auto-sets `INTERNAL_TOKEN` (default: `local-dev-token`) and propagates local defaults for API/worker/web env vars.
+- `dev-local.ps1` defaults `QUEUE_MODE=local` for no-docker runs unless `QUEUE_MODE` is already set.
 - If you only need API/worker/web locally, run with `-NoRemBg` to skip the rembg service (and Python checks).
 - Python launcher fallback is supported in this order: `python`, then `py`.
-- The script warns if Redis at `localhost:6379` is not reachable.
+- The script warns if Redis at `localhost:6379` is not reachable when `QUEUE_MODE=redis`.
 
 Stop helper:
 ```powershell
@@ -59,6 +64,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\dev-local-stop.ps1
 
 ## Runtime env knobs
 
+- `QUEUE_MODE` (default `redis`): queue backend (`redis` or `local`).
+- `LOCAL_QUEUE_POLL_MS` (default `1000`): local queue worker poll interval in milliseconds.
 - `RETRY_MAX_ATTEMPTS` (default `2`): max retry calls allowed per pack item.
 - `RETRY_BACKOFF_MS` (default `3000`): minimum delay between retry calls for the same item.
 - `ZIP_TTL_HOURS` (default `24`): export ZIP lifetime after export status becomes `ready`.

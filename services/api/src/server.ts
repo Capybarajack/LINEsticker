@@ -5,7 +5,7 @@ import Fastify from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { access, mkdir, unlink } from 'node:fs/promises';
+import { access, mkdir, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +16,7 @@ type PackStatus = 'draft' | 'queued' | 'processing' | 'completed' | 'failed';
 type JobStatus = 'queued' | 'processing' | 'completed' | 'failed';
 type ExportStatus = 'building' | 'ready' | 'failed';
 type QueueJobName = 'generate-pack' | 'export-zip';
+type QueueMode = 'redis' | 'local';
 type JobEventType =
   | 'snapshot'
   | 'queued'
@@ -117,6 +118,24 @@ interface ExportZipJobData {
 
 type QueueJobData = GeneratePackJobData | ExportZipJobData;
 
+interface QueueAdapterResult {
+  id: string | number;
+}
+
+interface QueueAdapter {
+  mode: QueueMode;
+  setup: () => Promise<void>;
+  add: (name: QueueJobName, data: QueueJobData) => Promise<QueueAdapterResult>;
+  close: () => Promise<void>;
+}
+
+interface LocalQueueJobFile {
+  id: string;
+  name: QueueJobName;
+  data: QueueJobData;
+  createdAt: string;
+}
+
 interface InternalStatusBody {
   jobId: string;
   status: 'processing' | 'done' | 'failed';
@@ -159,6 +178,7 @@ const app = Fastify({ logger: true });
 const port = Number(process.env.API_PORT ?? 8787);
 const redisUrl = process.env.REDIS_URL ?? 'redis://localhost:6379';
 const queueName = process.env.JOB_QUEUE_NAME ?? 'sticker-pack-jobs';
+const queueMode: QueueMode = process.env.QUEUE_MODE?.toLowerCase() === 'local' ? 'local' : 'redis';
 const internalToken = process.env.INTERNAL_TOKEN;
 const retryMaxAttempts = readEnvInt('RETRY_MAX_ATTEMPTS', 2);
 const retryBackoffMs = readEnvInt('RETRY_BACKOFF_MS', 3000);
@@ -173,11 +193,62 @@ const dataRoot = process.env.DATA_DIR
 const uploadsRoot = path.join(dataRoot, 'uploads');
 const outputsRoot = path.join(dataRoot, 'outputs');
 const exportsRoot = path.join(dataRoot, 'exports');
+const localQueueRoot = path.join(dataRoot, 'local-queue', queueName);
+const localQueuePendingDir = path.join(localQueueRoot, 'pending');
+const localQueueProcessingDir = path.join(localQueueRoot, 'processing');
+const localQueueFailedDir = path.join(localQueueRoot, 'failed');
+const nowIso = (): string => new Date().toISOString();
 
-const queueConnection = { url: redisUrl, maxRetriesPerRequest: null };
-const queue = new Queue<QueueJobData, unknown, QueueJobName>(queueName, {
-  connection: queueConnection,
-});
+const createQueueAdapter = (): QueueAdapter => {
+  if (queueMode === 'local') {
+    return {
+      mode: 'local',
+      setup: async () => {
+        await mkdir(localQueuePendingDir, { recursive: true });
+        await mkdir(localQueueProcessingDir, { recursive: true });
+        await mkdir(localQueueFailedDir, { recursive: true });
+      },
+      add: async (name, data) => {
+        const id = randomUUID();
+        const createdAt = nowIso();
+        const fileName = `${Date.now()}-${id}.json`;
+        const pendingFilePath = path.join(localQueuePendingDir, fileName);
+        const tempFilePath = path.join(localQueuePendingDir, `${fileName}.tmp`);
+        const jobFile: LocalQueueJobFile = {
+          id,
+          name,
+          data,
+          createdAt,
+        };
+        await writeFile(tempFilePath, JSON.stringify(jobFile));
+        await rename(tempFilePath, pendingFilePath);
+        return { id };
+      },
+      close: async () => {},
+    };
+  }
+
+  const queueConnection = { url: redisUrl, maxRetriesPerRequest: null };
+  const queue = new Queue<QueueJobData, unknown, QueueJobName>(queueName, {
+    connection: queueConnection,
+  });
+  return {
+    mode: 'redis',
+    setup: async () => {},
+    add: async (name, data) => {
+      const job = await queue.add(name, data, {
+        removeOnComplete: 100,
+        removeOnFail: 100,
+      });
+      return { id: job.id ?? randomUUID() };
+    },
+    close: async () => {
+      await queue.close();
+    },
+  };
+};
+
+const queueAdapter = createQueueAdapter();
 const eventBus = new EventEmitter();
 eventBus.setMaxListeners(0);
 
@@ -186,8 +257,6 @@ const packs = new Map<string, PackRecord>();
 const jobs = new Map<string, JobRecord>();
 const exportRecords = new Map<string, ExportRecord>();
 let exportCleanupTimer: NodeJS.Timeout | undefined;
-
-const nowIso = (): string => new Date().toISOString();
 
 const computeExportExpiresAt = (): string => new Date(Date.now() + zipTtlMs).toISOString();
 
@@ -365,8 +434,13 @@ const hasActiveGenerateJob = (pack: PackRecord): boolean => {
   return Boolean(existingJob && (existingJob.status === 'queued' || existingJob.status === 'processing'));
 };
 
+const enqueueQueueJob = async (name: QueueJobName, data: QueueJobData): Promise<string> => {
+  const job = await queueAdapter.add(name, data);
+  return String(job.id);
+};
+
 const enqueueGeneratePackJob = async (pack: PackRecord, items: PackItem[]): Promise<JobRecord> => {
-  const job = await queue.add(
+  const jobId = await enqueueQueueJob(
     'generate-pack',
     {
       packId: pack.packId,
@@ -376,14 +450,9 @@ const enqueueGeneratePackJob = async (pack: PackRecord, items: PackItem[]): Prom
         sourcePath: item.sourcePath,
       })),
     },
-    {
-      removeOnComplete: 100,
-      removeOnFail: 100,
-    },
   );
 
   const timestamp = nowIso();
-  const jobId = String(job.id);
   pack.jobId = jobId;
   pack.status = 'queued';
   pack.updatedAt = timestamp;
@@ -424,6 +493,7 @@ async function bootstrap(): Promise<void> {
   await mkdir(uploadsRoot, { recursive: true });
   await mkdir(outputsRoot, { recursive: true });
   await mkdir(exportsRoot, { recursive: true });
+  await queueAdapter.setup();
 
   await app.register(multipart);
   await app.register(fastifyStatic, {
@@ -443,7 +513,9 @@ async function bootstrap(): Promise<void> {
       clearInterval(exportCleanupTimer);
       exportCleanupTimer = undefined;
     }
-    await queue.close();
+    if (queueAdapter.mode === 'redis') {
+      await queueAdapter.close();
+    }
   });
 
   app.get('/health', async () => {
@@ -667,7 +739,7 @@ async function bootstrap(): Promise<void> {
     exportRecords.set(exportId, exportRecord);
 
     try {
-      const job = await queue.add(
+      const jobId = await enqueueQueueJob(
         'export-zip',
         {
           packId,
@@ -680,13 +752,8 @@ async function bootstrap(): Promise<void> {
           },
           items: doneItems,
         },
-        {
-          removeOnComplete: 100,
-          removeOnFail: 100,
-        },
       );
 
-      const jobId = String(job.id);
       exportRecord.jobId = jobId;
       exportRecord.updatedAt = nowIso();
       exportRecords.set(exportId, exportRecord);
