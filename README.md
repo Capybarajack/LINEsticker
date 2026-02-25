@@ -29,7 +29,7 @@ Queue mode:
 
 Prerequisites:
 - Node.js (includes `npm`)
-- Python 3.x
+- Python 3.10-3.13
 - Redis (only needed when `QUEUE_MODE=redis`)
 
 One-command launcher:
@@ -55,6 +55,7 @@ Notes:
 - `dev-local.ps1` defaults `QUEUE_MODE=local` for no-docker runs unless `QUEUE_MODE` is already set.
 - If you only need API/worker/web locally, run with `-NoRemBg` to skip the rembg service (and Python checks).
 - Python launcher fallback is supported in this order: `python`, then `py`.
+- rembg local runs require Python `>=3.10` and `<3.14` because the current FastAPI/Pydantic stack is incompatible with Python 3.14.
 - The script warns if Redis at `localhost:6379` is not reachable when `QUEUE_MODE=redis`.
 
 Stop helper:

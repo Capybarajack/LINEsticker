@@ -125,6 +125,24 @@ if ($needsPython) {
         exit 1
     }
 
+    $pythonVersionOut = (& $pythonCmd -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>$null)
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($pythonVersionOut)) {
+        Write-Error "Failed to detect Python version via '$pythonCmd'. Install Python 3.10-3.13 and ensure '$pythonCmd' resolves to that interpreter."
+        exit 1
+    }
+
+    $pythonMajor = 0
+    $pythonMinor = 0
+    $pythonVersionParts = $pythonVersionOut.Trim().Split('.')
+    $versionParsed = $pythonVersionParts.Count -ge 2 -and `
+        [int]::TryParse($pythonVersionParts[0], [ref]$pythonMajor) -and `
+        [int]::TryParse($pythonVersionParts[1], [ref]$pythonMinor)
+
+    if (-not $versionParsed -or $pythonMajor -ne 3 -or $pythonMinor -lt 10 -or $pythonMinor -ge 14) {
+        Write-Error "Unsupported Python version detected: $($pythonVersionOut.Trim()). rembg local runs require Python >=3.10 and <3.14 because current FastAPI/Pydantic dependencies are incompatible with Python 3.14. Install Python 3.10-3.13 and ensure '$pythonCmd' points to it (or use the correct py launcher)."
+        exit 1
+    }
+
     & $pythonCmd -c "import fastapi, uvicorn, rembg, PIL, multipart" *> $null
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Python dependencies for rembg service are missing."
