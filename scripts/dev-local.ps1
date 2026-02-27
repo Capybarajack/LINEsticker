@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [switch]$NoWeb,
     [switch]$NoRemBg,
@@ -91,6 +91,7 @@ Set-Location -Path $repoRoot
 $needsNode = (-not $NoApi) -or (-not $NoWorker) -or (-not $NoWeb)
 $needsPython = -not $NoRemBg
 $pythonCmd = $null
+$pythonVersionSelector = $null
 
 if (-not (Test-CommandAvailable 'node')) {
     Write-Error "Node.js was not found in PATH. Install Node.js LTS and retry."
@@ -113,21 +114,19 @@ if ($needsNode) {
 }
 
 if ($needsPython) {
-    if (Test-CommandAvailable 'python') {
-        $pythonCmd = 'python'
-    }
-    elseif (Test-CommandAvailable 'py') {
-        $pythonCmd = 'py'
-    }
-    else {
-        Write-Error "Python was not found in PATH. Install Python 3 and retry."
-        Write-Host "Install hint: https://www.python.org/downloads/" -ForegroundColor Yellow
+    if (-not (Test-CommandAvailable 'py')) {
+        Write-Error "Python launcher 'py' was not found in PATH. rembg local runs require Python 3.13 via 'py -3.13'."
+        Write-Host "Install hint: install Python 3.13 from https://www.python.org/downloads/ and ensure the py launcher is available." -ForegroundColor Yellow
         exit 1
     }
 
-    $pythonVersionOut = (& $pythonCmd -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>$null)
+    $pythonCmd = 'py'
+    $pythonVersionSelector = '-3.13'
+
+    $pythonVersionOut = (& $pythonCmd $pythonVersionSelector -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')" 2>$null)
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($pythonVersionOut)) {
-        Write-Error "Failed to detect Python version via '$pythonCmd'. Install Python 3.10-3.13 and ensure '$pythonCmd' resolves to that interpreter."
+        Write-Error "Python 3.13 is not available via 'py -3.13'. Install Python 3.13 and retry."
+        Write-Host "Install hint: py -0p (list installed interpreters), then install Python 3.13 if missing." -ForegroundColor Yellow
         exit 1
     }
 
@@ -138,15 +137,15 @@ if ($needsPython) {
         [int]::TryParse($pythonVersionParts[0], [ref]$pythonMajor) -and `
         [int]::TryParse($pythonVersionParts[1], [ref]$pythonMinor)
 
-    if (-not $versionParsed -or $pythonMajor -ne 3 -or $pythonMinor -lt 10 -or $pythonMinor -ge 14) {
-        Write-Error "Unsupported Python version detected: $($pythonVersionOut.Trim()). rembg local runs require Python >=3.10 and <3.14 because current FastAPI/Pydantic dependencies are incompatible with Python 3.14. Install Python 3.10-3.13 and ensure '$pythonCmd' points to it (or use the correct py launcher)."
+    if (-not $versionParsed -or $pythonMajor -ne 3 -or $pythonMinor -ne 13) {
+        Write-Error "Unexpected interpreter selected by 'py -3.13': $($pythonVersionOut.Trim()). rembg local runs require Python 3.13."
         exit 1
     }
 
-    & $pythonCmd -c "import fastapi, uvicorn, rembg, PIL, multipart" *> $null
+    & $pythonCmd $pythonVersionSelector -c "import fastapi, uvicorn, rembg, PIL, multipart" *> $null
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Python dependencies for rembg service are missing."
-        Write-Host "Install hint: $pythonCmd -m pip install -r services/rembg-service/requirements.txt" -ForegroundColor Yellow
+        Write-Host "Install hint: $pythonCmd $pythonVersionSelector -m pip install -r services/rembg-service/requirements.txt" -ForegroundColor Yellow
         exit 1
     }
 }
@@ -199,7 +198,7 @@ $serviceSpecs = @(
     [PSCustomObject]@{
         Name = 'rembg-service'
         Enabled = -not $NoRemBg
-        Command = "$pythonCmd -m uvicorn app:app --host 0.0.0.0 --port 8008"
+        Command = "$pythonCmd $pythonVersionSelector -m uvicorn app:app --host 0.0.0.0 --port 8008"
         WorkingDirectory = Join-Path $repoRoot 'services/rembg-service'
         Url = $resolvedEnv.REMBG_SERVICE_URL
     },
@@ -299,3 +298,4 @@ $summaryRows | Format-Table -AutoSize | Out-String | Write-Host
 if ($launchFailed) {
     exit 1
 }
+
