@@ -5,7 +5,7 @@ import StepPackConfig from './components/StepPackConfig.vue';
 import StepResultActions from './components/StepResultActions.vue';
 import StepUploadReference from './components/StepUploadReference.vue';
 import WizardStepper, { type WizardStep } from './components/WizardStepper.vue';
-import { COUNT_OPTIONS, useStickerWorkflow } from './composables/useStickerWorkflow';
+import { COUNT_OPTIONS, STYLE_OPTIONS, useStickerWorkflow } from './composables/useStickerWorkflow';
 
 const workflow = useStickerWorkflow();
 onBeforeUnmount(() => {
@@ -81,12 +81,15 @@ const steps = computed<WizardStep[]>(() => {
         :has-upload="workflow.hasUpload.value"
         :selected-count="workflow.selectedCount.value"
         :count-options="COUNT_OPTIONS"
+        :selected-style="workflow.selectedStyle.value"
+        :style-options="STYLE_OPTIONS"
         :rows="workflow.rows.value"
-        :sticker-text="workflow.stickerText.value"
+        :row-texts="workflow.rowTexts.value"
         @back="() => workflow.updateStep(1)"
         @set-count="workflow.setCount"
+        @set-style="(value) => (workflow.selectedStyle.value = value)"
         @generate-rows="workflow.generateRows"
-        @set-text="(value) => (workflow.stickerText.value = value)"
+        @set-row-text="({ seq, text }) => workflow.setRowText(seq, text)"
         @next="() => workflow.updateStep(3)"
       />
     </section>
@@ -126,3 +129,4 @@ const steps = computed<WizardStep[]>(() => {
     </section>
   </main>
 </template>
+

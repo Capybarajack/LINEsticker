@@ -59,6 +59,7 @@ interface PackProgress {
 interface PackRecord {
   packId: string;
   name?: string;
+  style?: string;
   status: PackStatus;
   items: PackItem[];
   progress: PackProgress;
@@ -88,6 +89,7 @@ interface JobEvent {
 
 interface CreatePackBody {
   name?: string;
+  style?: string;
   items: Array<{
     seq?: number;
     assetId: string;
@@ -101,6 +103,7 @@ interface GeneratePackJobData {
     seq: number;
     assetId: string;
     text?: string;
+    style?: string;
     sourcePath: string;
   }>;
 }
@@ -426,6 +429,7 @@ const serializePack = (pack: PackRecord) => {
   return {
     packId: pack.packId,
     name: pack.name ?? null,
+    style: pack.style ?? null,
     status: pack.status,
     jobId: pack.jobId ?? null,
     progress: pack.progress,
@@ -462,6 +466,7 @@ const enqueueGeneratePackJob = async (pack: PackRecord, items: PackItem[]): Prom
         assetId: item.assetId,
         sourcePath: item.sourcePath,
         text: item.text,
+        style: pack.style,
       })),
     },
   );
@@ -631,6 +636,7 @@ async function bootstrap(): Promise<void> {
     const pack: PackRecord = {
       packId,
       name: body.name,
+      style: typeof body.style === 'string' ? body.style.slice(0, 64) : undefined,
       status: 'draft',
       items: items.sort((a, b) => a.seq - b.seq),
       progress: computeProgress(items),
@@ -1090,5 +1096,6 @@ bootstrap().catch((error) => {
   app.log.error(toMessage(error));
   process.exit(1);
 });
+
 
 

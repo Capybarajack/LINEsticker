@@ -82,6 +82,13 @@ foreach ($entry in $strictDefaults.GetEnumerator()) {
     Set-ProcessEnvValue -Name $entry.Key -Value $entry.Value
 }
 
+$geminiKey = [Environment]::GetEnvironmentVariable('GEMINI_API_KEY', 'Process')
+if ([string]::IsNullOrWhiteSpace($geminiKey)) {
+    $geminiKey = [Environment]::GetEnvironmentVariable('GEMINI_API_KEY', 'User')
+}
+if (-not [string]::IsNullOrWhiteSpace($geminiKey)) {
+    Set-ProcessEnvValue -Name 'GEMINI_API_KEY' -Value $geminiKey
+}
 Write-Host 'Applied strict local manual defaults.' -ForegroundColor Cyan
 
 $devLocalScript = Join-Path $PSScriptRoot 'dev-local.ps1'
@@ -163,3 +170,5 @@ if ($hasFailures) {
 }
 
 Write-Host 'All health checks passed. Services are running with local manual defaults.' -ForegroundColor Green
+
+

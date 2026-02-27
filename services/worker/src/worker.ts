@@ -14,6 +14,7 @@ interface GeneratePackItem {
   seq: number;
   assetId: string;
   text?: string;
+  style?: string;
   sourcePath: string;
 }
 
@@ -71,6 +72,10 @@ const queueName = process.env.JOB_QUEUE_NAME ?? 'sticker-pack-jobs';
 const queueMode: QueueMode = process.env.QUEUE_MODE?.toLowerCase() === 'local' ? 'local' : 'redis';
 const concurrency = readEnvInt('WORKER_CONCURRENCY', 1, 1);
 const localQueuePollMs = readEnvInt('LOCAL_QUEUE_POLL_MS', 1000, 1);
+const geminiApiKey = process.env.GEMINI_API_KEY;
+const nanoBananaModel = process.env.NANO_BANANA_MODEL ?? 'gemini-3-pro-image-preview';
+const nanoBananaResolution = process.env.NANO_BANANA_RESOLUTION ?? '1K';
+const nanoBananaTimeoutMs = readEnvInt('NANO_BANANA_TIMEOUT_MS', 60000, 1000);
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 const dataRoot = process.env.DATA_DIR
@@ -184,6 +189,80 @@ const removeBackground = async (sourcePath: string): Promise<Buffer> => {
   return Buffer.from(await response.arrayBuffer());
 };
 
+
+const stylizeWithNanoBanana = async (inputPng: Buffer, style: string, text?: string): Promise<Buffer> => {
+  if (!geminiApiKey) {
+    throw new Error('GEMINI_API_KEY is required for nano-banana stylization');
+  }
+
+  const promptText = [
+    `Transform this transparent sticker image into style: ${style}.`,
+    'Keep the main subject composition clear and sticker-friendly.',
+    'Preserve transparency where possible and output PNG-like result.',
+    text?.trim() ? `Also incorporate this sticker text concept: ${text.trim()}` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const response = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(nanoBananaModel)}:generateContent?key=${encodeURIComponent(geminiApiKey)}`,
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { text: promptText },
+              {
+                inlineData: {
+                  mimeType: 'image/png',
+                  data: inputPng.toString('base64'),
+                },
+              },
+            ],
+          },
+        ],
+        generationConfig: {
+          responseModalities: ['TEXT', 'IMAGE'],
+          imageConfig: {
+            imageSize: nanoBananaResolution,
+          },
+        },
+      }),
+      signal: AbortSignal.timeout(nanoBananaTimeoutMs),
+    },
+  );
+
+  if (!response.ok) {
+    const body = await response.text();
+    throw new Error(`nano-banana request failed (${response.status}): ${body.slice(0, 300)}`);
+  }
+
+  const payload = (await response.json()) as {
+    candidates?: Array<{
+      content?: {
+        parts?: Array<{
+          inlineData?: { data?: string; mimeType?: string };
+        }>;
+      };
+    }>;
+  };
+
+  const encoded = payload.candidates
+    ?.flatMap((candidate) => candidate.content?.parts ?? [])
+    .map((part) => part.inlineData?.data)
+    .find((data) => typeof data === 'string' && data.length > 0);
+
+  if (!encoded) {
+    throw new Error('nano-banana response missing image payload');
+  }
+
+  return Buffer.from(encoded, 'base64');
+};
 const renderSticker = async (inputPng: Buffer, text?: string): Promise<Buffer> => {
   const base = sharp(inputPng)
     .resize(370, 320, {
@@ -325,7 +404,8 @@ const processGeneratePack = async (job: QueueJobLike<GeneratePackJobData>): Prom
       });
 
       const removed = await removeBackground(item.sourcePath);
-      const rendered = await renderSticker(removed, item.text);
+      const stylized = item.style ? await stylizeWithNanoBanana(removed, item.style, item.text) : removed;
+      const rendered = await renderSticker(stylized, item.text);
       const outputFsPath = path.join(outputPackDir, `${item.seq}.png`);
       await writeFile(outputFsPath, rendered);
 
@@ -605,5 +685,7 @@ bootstrap().catch((error) => {
   console.error(`[worker] boot failed: ${toMessage(error)}`);
   process.exit(1);
 });
+
+
 
 

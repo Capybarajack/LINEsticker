@@ -175,6 +175,7 @@ export const uploadReference = async (file: File): Promise<UploadReferenceRespon
 
 export const createPack = async (payload: {
   name?: string;
+  style?: string;
   items: Array<{ seq: number; assetId: string; text?: string }>;
 }): Promise<CreatePackResponse> => {
   return requestJson<CreatePackResponse>('/api/v1/packs', {
@@ -215,5 +216,6 @@ export const getExport = async (exportId: string): Promise<GetExportResponse> =>
 };
 
 export const getJobEventsUrl = (jobId: string): string => toApiUrl(`/api/v1/jobs/${jobId}/events`);
+
 
 

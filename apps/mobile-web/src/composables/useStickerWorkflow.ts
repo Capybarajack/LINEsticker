@@ -23,6 +23,14 @@ import {
 } from '../lib/apiClient';
 
 export const COUNT_OPTIONS = [1, 8, 16, 24, 32, 40] as const;
+export const STYLE_OPTIONS = [
+  'Q版可愛（二頭身）',
+  '日系動漫風格',
+  '扁平向量插畫',
+  '水彩手繪風',
+  '美式卡通風格',
+  '3D 渲染 / 黏土風',
+] as const;
 export type StickerCount = (typeof COUNT_OPTIONS)[number];
 export type LiveConnectionMode = 'idle' | 'sse' | 'polling';
 
@@ -53,7 +61,8 @@ export const useStickerWorkflow = () => {
   const currentStep = ref(1);
   const selectedCount = ref<StickerCount>(16);
   const rows = ref<number[]>([]);
-  const stickerText = ref('');
+  const rowTexts = ref<Record<number, string>>({});
+  const selectedStyle = ref<(typeof STYLE_OPTIONS)[number]>(STYLE_OPTIONS[0]);
 
   const uploadState = reactive({
     fileName: null as string | null,
@@ -146,11 +155,25 @@ export const useStickerWorkflow = () => {
   const setCount = (count: StickerCount) => {
     selectedCount.value = count;
     rows.value = [];
+    rowTexts.value = {};
   };
 
   const generateRows = () => {
-    rows.value = buildRows(selectedCount.value);
+    const nextRows = buildRows(selectedCount.value);
+    const nextTexts: Record<number, string> = {};
+    for (const seq of nextRows) {
+      nextTexts[seq] = rowTexts.value[seq] ?? '';
+    }
+    rows.value = nextRows;
+    rowTexts.value = nextTexts;
     setInfo(`${rows.value.length} item rows prepared.`);
+  };
+
+  const setRowText = (seq: number, text: string) => {
+    rowTexts.value = {
+      ...rowTexts.value,
+      [seq]: text,
+    };
   };
 
   const upsertItem = (nextItem: StickerItem) => {
@@ -357,10 +380,11 @@ export const useStickerWorkflow = () => {
 
     const createdPack = await createPack({
       name: `mobile-web-${Date.now()}`,
+      style: selectedStyle.value,
       items: rows.value.map((seq) => ({
         seq,
         assetId: uploadState.assetId!,
-        text: stickerText.value.trim() || undefined,
+        text: rowTexts.value[seq]?.trim() || undefined,
       })),
     });
 
@@ -513,7 +537,8 @@ export const useStickerWorkflow = () => {
     currentStep,
     selectedCount,
     rows,
-    stickerText,
+    rowTexts,
+    selectedStyle,
     uploadState,
     pack,
     items,
@@ -542,6 +567,7 @@ export const useStickerWorkflow = () => {
     updateStep,
     setCount,
     generateRows,
+    setRowText,
     refreshPackState,
     uploadFile,
     startGeneration,
@@ -551,4 +577,8 @@ export const useStickerWorkflow = () => {
     dispose,
   };
 };
+
+
+
+
 

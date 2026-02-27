@@ -5,15 +5,18 @@ const props = defineProps<{
   hasUpload: boolean;
   selectedCount: StickerCount;
   countOptions: readonly StickerCount[];
+  selectedStyle: string;
+  styleOptions: readonly string[];
   rows: number[];
-  stickerText: string;
+  rowTexts: Record<number, string>;
 }>();
 
 const emit = defineEmits<{
   (event: 'back'): void;
   (event: 'set-count', value: StickerCount): void;
+  (event: 'set-style', value: string): void;
   (event: 'generate-rows'): void;
-  (event: 'set-text', value: string): void;
+  (event: 'set-row-text', payload: { seq: number; text: string }): void;
   (event: 'next'): void;
 }>();
 </script>
@@ -36,27 +39,36 @@ const emit = defineEmits<{
       </button>
     </div>
 
+    <label class="style-wrap">
+      <span>藝術風格</span>
+      <select
+        class="style-select"
+        :value="props.selectedStyle"
+        :disabled="!props.hasUpload"
+        @change="emit('set-style', ($event.target as HTMLSelectElement).value)"
+      >
+        <option v-for="style in props.styleOptions" :key="style" :value="style">{{ style }}</option>
+      </select>
+    </label>
+
     <button class="generate-btn" type="button" :disabled="!props.hasUpload" @click="emit('generate-rows')">
       Generate seq rows
     </button>
 
-    <label class="text-input-wrap">
-      <span>Sticker text (optional)</span>
-      <input
-        class="text-input"
-        type="text"
-        maxlength="40"
-        :value="props.stickerText"
-        :disabled="!props.hasUpload"
-        placeholder="例如：謝謝、加油、收到"
-        @input="emit('set-text', ($event.target as HTMLInputElement).value)"
-      />
-    </label>
-
-    <p class="hint">Rows are mapped to <code>seq</code> + uploaded <code>assetId</code>.</p>
+    <p class="hint">Rows are mapped to <code>seq</code> + uploaded <code>assetId</code> + 每張貼圖文字。</p>
 
     <div v-if="props.rows.length > 0" class="rows">
-      <span v-for="seq in props.rows" :key="seq">{{ seq }}</span>
+      <div v-for="seq in props.rows" :key="seq" class="row-item">
+        <span class="row-badge">#{{ seq }}</span>
+        <input
+          class="row-input"
+          type="text"
+          maxlength="40"
+          :value="props.rowTexts[seq] ?? ''"
+          placeholder="輸入這張貼圖文字"
+          @input="emit('set-row-text', { seq, text: ($event.target as HTMLInputElement).value })"
+        />
+      </div>
     </div>
     <p v-else class="hint">No rows yet.</p>
 
@@ -103,6 +115,25 @@ h2 {
   opacity: 0.52;
 }
 
+.style-wrap {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.style-wrap span {
+  font-size: 0.78rem;
+  color: #334155;
+  font-weight: 600;
+}
+
+.style-select {
+  border: 1px solid #c4ccd8;
+  border-radius: 0.7rem;
+  padding: 0.52rem 0.65rem;
+  font-size: 0.9rem;
+  background: #fff;
+}
+
 .generate-btn {
   border: none;
   border-radius: 0.8rem;
@@ -116,28 +147,6 @@ h2 {
   opacity: 0.5;
 }
 
-.text-input-wrap {
-  display: grid;
-  gap: 0.35rem;
-}
-
-.text-input-wrap span {
-  font-size: 0.78rem;
-  color: #334155;
-  font-weight: 600;
-}
-
-.text-input {
-  border: 1px solid #c4ccd8;
-  border-radius: 0.7rem;
-  padding: 0.52rem 0.65rem;
-  font-size: 0.9rem;
-}
-
-.text-input:disabled {
-  opacity: 0.55;
-}
-
 .hint {
   margin: 0;
   color: #4b5563;
@@ -145,18 +154,30 @@ h2 {
 }
 
 .rows {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
+  display: grid;
+  gap: 0.45rem;
 }
 
-.rows span {
+.row-item {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.45rem;
+  align-items: center;
+}
+
+.row-badge {
   border-radius: 999px;
   background: #ccfbf1;
   color: #0f766e;
   font-size: 0.75rem;
   font-weight: 700;
   padding: 0.2rem 0.52rem;
+}
+
+.row-input {
+  border: 1px solid #c4ccd8;
+  border-radius: 0.68rem;
+  padding: 0.42rem 0.55rem;
 }
 
 .actions {
