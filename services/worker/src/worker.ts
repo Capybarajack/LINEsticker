@@ -263,8 +263,8 @@ const stylizeWithNanoBanana = async (inputPng: Buffer, style: string, text?: str
 
   return Buffer.from(encoded, 'base64');
 };
-const renderSticker = async (inputPng: Buffer, text?: string): Promise<Buffer> => {
-  const base = sharp(inputPng)
+const renderSticker = async (inputPng: Buffer): Promise<Buffer> => {
+  return sharp(inputPng)
     .resize(370, 320, {
       fit: 'contain',
       background: {
@@ -273,31 +273,7 @@ const renderSticker = async (inputPng: Buffer, text?: string): Promise<Buffer> =
         b: 0,
         alpha: 0,
       },
-    });
-
-  const caption = text?.trim();
-  if (!caption) {
-    return base.png().toBuffer();
-  }
-
-  const escaped = caption
-    .slice(0, 40)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-
-  const overlaySvg = `
-<svg width="370" height="320" xmlns="http://www.w3.org/2000/svg">
-  <rect x="12" y="266" width="346" height="42" rx="14" fill="rgba(0,0,0,0.5)" />
-  <text x="185" y="293" text-anchor="middle" dominant-baseline="middle"
-    font-size="22" font-family="'Noto Sans TC','PingFang TC','Microsoft JhengHei',sans-serif"
-    font-weight="700" fill="#ffffff">${escaped}</text>
-</svg>`;
-
-  return base
-    .composite([{ input: Buffer.from(overlaySvg), top: 0, left: 0 }])
+    })
     .png()
     .toBuffer();
 };
@@ -405,7 +381,7 @@ const processGeneratePack = async (job: QueueJobLike<GeneratePackJobData>): Prom
 
       const removed = await removeBackground(item.sourcePath);
       const stylized = item.style ? await stylizeWithNanoBanana(removed, item.style, item.text) : removed;
-      const rendered = await renderSticker(stylized, item.text);
+      const rendered = await renderSticker(stylized);
       const outputFsPath = path.join(outputPackDir, `${item.seq}.png`);
       await writeFile(outputFsPath, rendered);
 
@@ -685,6 +661,7 @@ bootstrap().catch((error) => {
   console.error(`[worker] boot failed: ${toMessage(error)}`);
   process.exit(1);
 });
+
 
 
 
