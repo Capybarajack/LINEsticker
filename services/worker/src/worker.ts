@@ -1,4 +1,4 @@
-import { Worker } from 'bullmq';
+﻿import { Worker } from 'bullmq';
 import { createWriteStream } from 'node:fs';
 import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -488,7 +488,6 @@ const startLocalQueueWorker = (): { shutdown: () => Promise<void> } => {
   const timer = setInterval(() => {
     void poll();
   }, localQueuePollMs);
-  timer.unref?.();
 
   return {
     shutdown: async () => {
@@ -581,3 +580,4 @@ bootstrap().catch((error) => {
   console.error(`[worker] boot failed: ${toMessage(error)}`);
   process.exit(1);
 });
+
