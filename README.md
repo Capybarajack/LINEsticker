@@ -1,4 +1,4 @@
-# LINE Sticker Generator (Phase 1)
+﻿# LINE Sticker Generator (Phase 1)
 
 Monorepo services:
 - Frontend shell: `apps/mobile-web`
@@ -49,6 +49,16 @@ powershell -ExecutionPolicy Bypass -File .\scripts\dev-local.ps1 -NoRemBg
 powershell -ExecutionPolicy Bypass -File .\scripts\dev-local.ps1 -NoWeb -NoRemBg -InternalToken my-local-token
 ```
 
+Manual local run (API + worker + rembg, strict defaults + health checks):
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\run-local-manual.ps1
+```
+
+Stop command:
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\dev-local-stop.ps1
+```
+
 Notes:
 - API and worker require `INTERNAL_TOKEN`.
 - `dev-local.ps1` auto-sets `INTERNAL_TOKEN` (default: `local-dev-token`) and propagates local defaults for API/worker/web env vars.
@@ -58,10 +68,6 @@ Notes:
 - rembg local runs require Python `>=3.10` and `<3.14` because the current FastAPI/Pydantic stack is incompatible with Python 3.14.
 - The script warns if Redis at `localhost:6379` is not reachable when `QUEUE_MODE=redis`.
 
-Stop helper:
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\dev-local-stop.ps1
-```
 
 ## Runtime env knobs
 
@@ -208,3 +214,4 @@ curl -X POST "http://localhost:8787/api/v1/packs/<packId>/export"
 curl "http://localhost:8787/api/v1/exports/<exportId>"
 curl -L "http://localhost:8787/api/v1/exports/<exportId>/download" -o stickers.zip
 ```
+

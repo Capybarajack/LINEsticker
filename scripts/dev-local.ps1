@@ -189,6 +189,17 @@ $resolvedEnv.RETRY_BACKOFF_MS = Get-OrSetProcessEnv -Name 'RETRY_BACKOFF_MS' -De
 $resolvedEnv.ZIP_TTL_HOURS = Get-OrSetProcessEnv -Name 'ZIP_TTL_HOURS' -DefaultValue '24'
 $resolvedEnv.VITE_API_BASE_URL = Get-OrSetProcessEnv -Name 'VITE_API_BASE_URL' -DefaultValue 'http://localhost:8787'
 
+$rembgPort = 8008
+try {
+    $rembgUri = [Uri]$resolvedEnv.REMBG_SERVICE_URL
+    if ($rembgUri.Port -gt 0) {
+        $rembgPort = $rembgUri.Port
+    }
+}
+catch {
+    Write-Warning "REMBG_SERVICE_URL '$($resolvedEnv.REMBG_SERVICE_URL)' is invalid. Falling back to rembg port 8008."
+}
+
 $powerShellExe = (Get-Command 'pwsh' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
 if (-not $powerShellExe) {
     $powerShellExe = (Get-Command 'powershell.exe' -ErrorAction Stop).Source
@@ -198,7 +209,7 @@ $serviceSpecs = @(
     [PSCustomObject]@{
         Name = 'rembg-service'
         Enabled = -not $NoRemBg
-        Command = "$pythonCmd $pythonVersionSelector -m uvicorn app:app --host 0.0.0.0 --port 8008"
+        Command = "$pythonCmd $pythonVersionSelector -m uvicorn app:app --host 0.0.0.0 --port $rembgPort"
         WorkingDirectory = Join-Path $repoRoot 'services/rembg-service'
         Url = $resolvedEnv.REMBG_SERVICE_URL
     },
@@ -298,4 +309,7 @@ $summaryRows | Format-Table -AutoSize | Out-String | Write-Host
 if ($launchFailed) {
     exit 1
 }
+
+
+
 
