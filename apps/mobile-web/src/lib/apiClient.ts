@@ -1,4 +1,4 @@
-export type ItemStatus = 'pending' | 'processing' | 'done' | 'failed';
+﻿export type ItemStatus = 'pending' | 'processing' | 'done' | 'failed';
 export type PackStatus = 'draft' | 'queued' | 'processing' | 'completed' | 'failed';
 export type JobStatus = 'queued' | 'processing' | 'completed' | 'failed';
 export type ExportStatus = 'building' | 'ready' | 'failed';
@@ -136,14 +136,31 @@ const toApiError = async (response: Response): Promise<ApiError> => {
 };
 
 const requestJson = async <T>(path: string, init?: RequestInit): Promise<T> => {
-  const response = await fetch(toApiUrl(path), init);
-  if (!response.ok) {
-    throw await toApiError(response);
+  const controller = new AbortController();
+  const timeoutMs = 15000;
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetch(toApiUrl(path), {
+      ...init,
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      throw await toApiError(response);
+    }
+    if (response.status === 204) {
+      return undefined as T;
+    }
+    return (await response.json()) as T;
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      throw new ApiError('Request timeout (15s). Please check API connectivity and retry.', 408, null);
+    }
+    throw error;
+  } finally {
+    window.clearTimeout(timeout);
   }
-  if (response.status === 204) {
-    return undefined as T;
-  }
-  return (await response.json()) as T;
 };
 
 export const uploadReference = async (file: File): Promise<UploadReferenceResponse> => {
@@ -197,3 +214,4 @@ export const getExport = async (exportId: string): Promise<GetExportResponse> =>
 };
 
 export const getJobEventsUrl = (jobId: string): string => toApiUrl(`/api/v1/jobs/${jobId}/events`);
+
