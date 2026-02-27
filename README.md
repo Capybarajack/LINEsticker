@@ -63,6 +63,7 @@ Notes:
 - API and worker require `INTERNAL_TOKEN`.
 - `dev-local.ps1` auto-sets `INTERNAL_TOKEN` (default: `local-dev-token`) and propagates local defaults for API/worker/web env vars.
 - `dev-local.ps1` defaults `QUEUE_MODE=local` for no-docker runs unless `QUEUE_MODE` is already set.
+- API CORS allows http://localhost:5173 and http://127.0.0.1:5173 by default when CORS_ORIGIN is unset.
 - If you only need API/worker/web locally, run with `-NoRemBg` to skip the rembg service (and Python checks).
 - Python launcher fallback is supported in this order: `python`, then `py`.
 - rembg local runs require Python `>=3.10` and `<3.14` because the current FastAPI/Pydantic stack is incompatible with Python 3.14.
@@ -71,6 +72,7 @@ Notes:
 
 ## Runtime env knobs
 
+- CORS_ORIGIN (optional): comma-separated allowed CORS origins for API. If unset, defaults to http://localhost:5173,http://127.0.0.1:5173.
 - `QUEUE_MODE` (default `redis`): queue backend (`redis` or `local`).
 - `LOCAL_QUEUE_POLL_MS` (default `1000`): local queue worker poll interval in milliseconds.
 - `RETRY_MAX_ATTEMPTS` (default `2`): max retry calls allowed per pack item.
@@ -214,4 +216,5 @@ curl -X POST "http://localhost:8787/api/v1/packs/<packId>/export"
 curl "http://localhost:8787/api/v1/exports/<exportId>"
 curl -L "http://localhost:8787/api/v1/exports/<exportId>/download" -o stickers.zip
 ```
+
 

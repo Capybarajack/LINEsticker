@@ -1,3 +1,4 @@
+﻿import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import { Queue } from 'bullmq';
@@ -185,6 +186,14 @@ const retryBackoffMs = readEnvInt('RETRY_BACKOFF_MS', 3000);
 const zipTtlHours = readEnvInt('ZIP_TTL_HOURS', 24);
 const zipTtlMs = zipTtlHours * 60 * 60 * 1000;
 const exportCleanupIntervalMs = 5 * 60 * 1000;
+const defaultCorsOrigins = ['http://localhost:5173', 'http://127.0.0.1:5173'];
+const configuredCorsOrigins = (process.env.CORS_ORIGIN ?? '')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter((origin) => origin.length > 0);
+const allowedCorsOrigins =
+  configuredCorsOrigins.length > 0 ? Array.from(new Set(configuredCorsOrigins)) : defaultCorsOrigins;
+const allowedCorsOriginSet = new Set(allowedCorsOrigins);
 
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 const dataRoot = process.env.DATA_DIR
@@ -495,6 +504,15 @@ async function bootstrap(): Promise<void> {
   await mkdir(exportsRoot, { recursive: true });
   await queueAdapter.setup();
 
+  await app.register(cors, {
+    origin: (origin, callback) => {
+      if (!origin) {
+        callback(null, true);
+        return;
+      }
+      callback(null, allowedCorsOriginSet.has(origin));
+    },
+  });
   await app.register(multipart);
   await app.register(fastifyStatic, {
     root: dataRoot,
@@ -1066,3 +1084,4 @@ bootstrap().catch((error) => {
   app.log.error(toMessage(error));
   process.exit(1);
 });
+
