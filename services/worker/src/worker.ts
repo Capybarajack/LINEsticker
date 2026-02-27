@@ -172,10 +172,12 @@ const postExportStatus = async (params: {
   }
 };
 
-const removeBackground = async (sourcePath: string): Promise<Buffer> => {
-  const sourceBuffer = await readFile(sourcePath);
+const removeBackgroundFromPngBuffer = async (
+  inputPng: Buffer,
+  fileName = 'input.png',
+): Promise<Buffer> => {
   const form = new FormData();
-  form.append('file', new Blob([sourceBuffer]), path.basename(sourcePath));
+  form.append('file', new Blob([Uint8Array.from(inputPng)], { type: 'image/png' }), fileName);
 
   const response = await fetch(`${rembgServiceUrl}/remove-bg`, {
     method: 'POST',
@@ -189,6 +191,10 @@ const removeBackground = async (sourcePath: string): Promise<Buffer> => {
   return Buffer.from(await response.arrayBuffer());
 };
 
+const removeBackground = async (sourcePath: string): Promise<Buffer> => {
+  const sourceBuffer = await readFile(sourcePath);
+  return removeBackgroundFromPngBuffer(sourceBuffer, path.basename(sourcePath));
+};
 
 const stylizeWithNanoBanana = async (inputPng: Buffer, style: string, text?: string): Promise<Buffer> => {
   if (!geminiApiKey) {
@@ -381,7 +387,8 @@ const processGeneratePack = async (job: QueueJobLike<GeneratePackJobData>): Prom
 
       const removed = await removeBackground(item.sourcePath);
       const stylized = item.style ? await stylizeWithNanoBanana(removed, item.style, item.text) : removed;
-      const rendered = await renderSticker(stylized);
+      const cleanedStylized = await removeBackgroundFromPngBuffer(stylized, `${item.seq}-stylized.png`);
+      const rendered = await renderSticker(cleanedStylized);
       const outputFsPath = path.join(outputPackDir, `${item.seq}.png`);
       await writeFile(outputFsPath, rendered);
 
@@ -661,6 +668,9 @@ bootstrap().catch((error) => {
   console.error(`[worker] boot failed: ${toMessage(error)}`);
   process.exit(1);
 });
+
+
+
 
 
 
