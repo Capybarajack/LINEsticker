@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import StatusBadge from './StatusBadge.vue';
 import type { StickerItem } from '../lib/apiClient';
 
@@ -42,6 +42,7 @@ const canRetry = (item: StickerItem) => item.status === 'done' || item.status ==
         <StatusBadge :label="item.status" :tone="toTone(item.status)" />
       </div>
 
+      <p v-if="item.text" class="item-text">文字：{{ item.text }}</p>
       <p v-if="item.error" class="item-error">
         {{ item.error }}
       </p>
@@ -97,6 +98,12 @@ const canRetry = (item: StickerItem) => item.status === 'done' || item.status ==
 
 .item-main strong {
   font-size: 0.9rem;
+}
+
+.item-text {
+  margin: 0;
+  color: #0f766e;
+  font-size: 0.78rem;
 }
 
 .item-error {

@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { computed, onBeforeUnmount } from 'vue';
 import StepGeneration from './components/StepGeneration.vue';
 import StepPackConfig from './components/StepPackConfig.vue';
@@ -82,9 +82,11 @@ const steps = computed<WizardStep[]>(() => {
         :selected-count="workflow.selectedCount.value"
         :count-options="COUNT_OPTIONS"
         :rows="workflow.rows.value"
+        :sticker-text="workflow.stickerText.value"
         @back="() => workflow.updateStep(1)"
         @set-count="workflow.setCount"
         @generate-rows="workflow.generateRows"
+        @set-text="(value) => (workflow.stickerText.value = value)"
         @next="() => workflow.updateStep(3)"
       />
     </section>

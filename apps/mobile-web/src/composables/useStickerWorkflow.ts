@@ -1,4 +1,4 @@
-import { computed, reactive, ref } from 'vue';
+﻿import { computed, reactive, ref } from 'vue';
 import {
   API_BASE_URL,
   ApiError,
@@ -22,7 +22,7 @@ import {
   uploadReference,
 } from '../lib/apiClient';
 
-export const COUNT_OPTIONS = [8, 16, 24, 32, 40] as const;
+export const COUNT_OPTIONS = [1, 8, 16, 24, 32, 40] as const;
 export type StickerCount = (typeof COUNT_OPTIONS)[number];
 export type LiveConnectionMode = 'idle' | 'sse' | 'polling';
 
@@ -53,6 +53,7 @@ export const useStickerWorkflow = () => {
   const currentStep = ref(1);
   const selectedCount = ref<StickerCount>(16);
   const rows = ref<number[]>([]);
+  const stickerText = ref('');
 
   const uploadState = reactive({
     fileName: null as string | null,
@@ -359,6 +360,7 @@ export const useStickerWorkflow = () => {
       items: rows.value.map((seq) => ({
         seq,
         assetId: uploadState.assetId!,
+        text: stickerText.value.trim() || undefined,
       })),
     });
 
@@ -511,6 +513,7 @@ export const useStickerWorkflow = () => {
     currentStep,
     selectedCount,
     rows,
+    stickerText,
     uploadState,
     pack,
     items,
@@ -548,3 +551,4 @@ export const useStickerWorkflow = () => {
     dispose,
   };
 };
+

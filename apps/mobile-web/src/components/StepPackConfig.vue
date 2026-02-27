@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import type { StickerCount } from '../composables/useStickerWorkflow';
 
 const props = defineProps<{
@@ -6,12 +6,14 @@ const props = defineProps<{
   selectedCount: StickerCount;
   countOptions: readonly StickerCount[];
   rows: number[];
+  stickerText: string;
 }>();
 
 const emit = defineEmits<{
   (event: 'back'): void;
   (event: 'set-count', value: StickerCount): void;
   (event: 'generate-rows'): void;
+  (event: 'set-text', value: string): void;
   (event: 'next'): void;
 }>();
 </script>
@@ -37,6 +39,19 @@ const emit = defineEmits<{
     <button class="generate-btn" type="button" :disabled="!props.hasUpload" @click="emit('generate-rows')">
       Generate seq rows
     </button>
+
+    <label class="text-input-wrap">
+      <span>Sticker text (optional)</span>
+      <input
+        class="text-input"
+        type="text"
+        maxlength="40"
+        :value="props.stickerText"
+        :disabled="!props.hasUpload"
+        placeholder="例如：謝謝、加油、收到"
+        @input="emit('set-text', ($event.target as HTMLInputElement).value)"
+      />
+    </label>
 
     <p class="hint">Rows are mapped to <code>seq</code> + uploaded <code>assetId</code>.</p>
 
@@ -67,7 +82,7 @@ h2 {
 
 .count-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 0.48rem;
 }
 
@@ -99,6 +114,28 @@ h2 {
 
 .generate-btn:disabled {
   opacity: 0.5;
+}
+
+.text-input-wrap {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.text-input-wrap span {
+  font-size: 0.78rem;
+  color: #334155;
+  font-weight: 600;
+}
+
+.text-input {
+  border: 1px solid #c4ccd8;
+  border-radius: 0.7rem;
+  padding: 0.52rem 0.65rem;
+  font-size: 0.9rem;
+}
+
+.text-input:disabled {
+  opacity: 0.55;
 }
 
 .hint {

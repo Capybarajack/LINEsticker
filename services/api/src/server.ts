@@ -37,6 +37,7 @@ interface UploadAsset {
 interface PackItem {
   seq: number;
   assetId: string;
+  text?: string;
   sourcePath: string;
   status: ItemStatus;
   retryCount: number;
@@ -90,6 +91,7 @@ interface CreatePackBody {
   items: Array<{
     seq?: number;
     assetId: string;
+    text?: string;
   }>;
 }
 
@@ -98,6 +100,7 @@ interface GeneratePackJobData {
   items: Array<{
     seq: number;
     assetId: string;
+    text?: string;
     sourcePath: string;
   }>;
 }
@@ -411,6 +414,7 @@ const serializeItem = (item: PackItem) => {
   return {
     seq: item.seq,
     assetId: item.assetId,
+    text: item.text ?? null,
     status: item.status,
     outputPath: item.outputPath ?? null,
     error: item.error ?? null,
@@ -457,6 +461,7 @@ const enqueueGeneratePackJob = async (pack: PackRecord, items: PackItem[]): Prom
         seq: item.seq,
         assetId: item.assetId,
         sourcePath: item.sourcePath,
+        text: item.text,
       })),
     },
   );
@@ -613,6 +618,7 @@ async function bootstrap(): Promise<void> {
       items.push({
         seq,
         assetId: raw.assetId,
+        text: typeof raw.text === 'string' ? raw.text.slice(0, 40) : undefined,
         sourcePath: upload.filePath,
         status: 'pending',
         retryCount: 0,
@@ -1084,4 +1090,5 @@ bootstrap().catch((error) => {
   app.log.error(toMessage(error));
   process.exit(1);
 });
+
 
